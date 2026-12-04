@@ -355,6 +355,63 @@ jobs:
           Enable-NetFirewallRule -DisplayGroup "Remote Desktop" | Out-Null
           Write-Host "[OK] RDP enabled."
 
+
+      - name: RDP Low-Lag Tune
+        shell: pwsh
+        run: |
+          $cd = [int]$env:COLOR_DEPTH
+          $rdpTcp = "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp"
+
+          Set-ItemProperty $rdpTcp -Name "ColorDepth" -Type DWord -Value $cd
+          Set-ItemProperty $rdpTcp -Name "fDisableWallpaper" -Type DWord -Value 1
+          Set-ItemProperty $rdpTcp -Name "fDisableThemes" -Type DWord -Value 1
+          Set-ItemProperty $rdpTcp -Name "fDisableMenuAnim" -Type DWord -Value 1
+          Set-ItemProperty $rdpTcp -Name "fDisableCursorBlink" -Type DWord -Value 1
+          Set-ItemProperty $rdpTcp -Name "KeepAliveInterval" -Type DWord -Value 1
+
+          Write-Host "[OK] RDP low-lag settings applied."
+
+      - name: Generate RDP File
+        shell: pwsh
+        run: |
+          $DESK_W = 1920
+          $DESK_H = 1080
+          $BPP = switch ([int]$env:COLOR_DEPTH) {
+            1 { 8 }
+            2 { 15 }
+            3 { 16 }
+            4 { 24 }
+            5 { 32 }
+            default { 8 }
+          }
+
+          $rdpPath = "$env:RUNNER_TEMP\bullet.rdp"
+          $lines = @(
+            "full address:s:$env:TAILSCALE_IP:3389",
+            "username:s:$env:RDP_USER",
+            "prompt for credentials:i:1",
+            "desktopwidth:i:$DESK_W",
+            "desktopheight:i:$DESK_H",
+            "session bpp:i:$BPP",
+            "compression:i:1",
+            "redirectclipboard:i:1",
+            "redirectdrives:i:0",
+            "disable themes:i:1",
+            "disable wallpaper:i:1",
+            "disable full window drag:i:1",
+            "disable menu anims:i:1",
+            "allow font smoothing:i:0",
+            "allow desktop composition:i:0",
+            "connection type:i:6",
+            "networkautodetect:i:0",
+            "bandwidthautodetect:i:0"
+          )
+
+          ($lines -join "`r`n") + "`r`n" | Set-Content -Path $rdpPath -Encoding ASCII
+          "RDP_FILE_PATH=$rdpPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "[OK] RDP file created: $rdpPath"
+          Write-Host "Connect using: mstsc /v:$env:TAILSCALE_IP"
+
       - name: get max speed
         shell: pwsh
         run: |
@@ -532,63 +589,6 @@ jobs:
 
           Write-Host "=== GET MAX SPEED DONE ==="
           Write-Host "[OK] All non-essential services killed, audio kept, folders cleaned, TCP + RDP locked to max speed."
-
-          
-      - name: RDP Low-Lag Tune
-        shell: pwsh
-        run: |
-          $cd = [int]$env:COLOR_DEPTH
-          $rdpTcp = "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp"
-
-          Set-ItemProperty $rdpTcp -Name "ColorDepth" -Type DWord -Value $cd
-          Set-ItemProperty $rdpTcp -Name "fDisableWallpaper" -Type DWord -Value 1
-          Set-ItemProperty $rdpTcp -Name "fDisableThemes" -Type DWord -Value 1
-          Set-ItemProperty $rdpTcp -Name "fDisableMenuAnim" -Type DWord -Value 1
-          Set-ItemProperty $rdpTcp -Name "fDisableCursorBlink" -Type DWord -Value 1
-          Set-ItemProperty $rdpTcp -Name "KeepAliveInterval" -Type DWord -Value 1
-
-          Write-Host "[OK] RDP low-lag settings applied."
-
-      - name: Generate RDP File
-        shell: pwsh
-        run: |
-          $DESK_W = 1920
-          $DESK_H = 1080
-          $BPP = switch ([int]$env:COLOR_DEPTH) {
-            1 { 8 }
-            2 { 15 }
-            3 { 16 }
-            4 { 24 }
-            5 { 32 }
-            default { 8 }
-          }
-
-          $rdpPath = "$env:RUNNER_TEMP\bullet.rdp"
-          $lines = @(
-            "full address:s:$env:TAILSCALE_IP:3389",
-            "username:s:$env:RDP_USER",
-            "prompt for credentials:i:1",
-            "desktopwidth:i:$DESK_W",
-            "desktopheight:i:$DESK_H",
-            "session bpp:i:$BPP",
-            "compression:i:1",
-            "redirectclipboard:i:1",
-            "redirectdrives:i:0",
-            "disable themes:i:1",
-            "disable wallpaper:i:1",
-            "disable full window drag:i:1",
-            "disable menu anims:i:1",
-            "allow font smoothing:i:0",
-            "allow desktop composition:i:0",
-            "connection type:i:6",
-            "networkautodetect:i:0",
-            "bandwidthautodetect:i:0"
-          )
-
-          ($lines -join "`r`n") + "`r`n" | Set-Content -Path $rdpPath -Encoding ASCII
-          "RDP_FILE_PATH=$rdpPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "[OK] RDP file created: $rdpPath"
-          Write-Host "Connect using: mstsc /v:$env:TAILSCALE_IP"
 
       - name: Keepalive and connection monitor
         shell: pwsh
