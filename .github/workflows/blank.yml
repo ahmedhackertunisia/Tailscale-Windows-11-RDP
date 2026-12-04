@@ -202,6 +202,220 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'SilentlyContinue'
+
+          # Power plan and sleep settings
+          powercfg /setactive e9a42b02-d5df-448d-aa00-03f14749eb61
+          powercfg /change monitor-timeout-ac 0
+          powercfg /change standby-timeout-ac 0
+          powercfg /hibernate off
+
+          # Keep Microsoft Defender enabled. Disabling security services is not recommended.
+
+          # Disable selected nonessential services when available
+          $svcs = @(
+            'SysMain','WSearch','DiagTrack','dmwappushservice',
+            'MapsBroker','RetailDemo','RemoteRegistry','Spooler'
+          )
+          foreach ($s in $svcs) {
+            try { Stop-Service -Name $s -Force -ErrorAction SilentlyContinue } catch {}
+          }
+
+          # Conservative TCP settings; unsupported options are ignored
+          netsh int tcp set global autotuninglevel=normal
+          netsh int tcp set global rss=enabled
+          netsh int tcp set heuristics disabled
+
+          # Reduce UI effects
+          $pers = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+          if (-not (Test-Path $pers)) {
+            New-Item -Path $pers -Force | Out-Null
+          }
+          Set-ItemProperty -Path $pers -Name "EnableTransparency" -Value 0
+          Set-ItemProperty -Path "HKCU:\Control Panel\Desktop" -Name "DragFullWindows" -Value "0"
+          Set-ItemProperty -Path "HKCU:\Control Panel\Desktop" -Name "FontSmoothing" -Value "0"
+          Set-ItemProperty -Path "HKCU:\Control Panel\Desktop\WindowMetrics" -Name "MinAnimate" -Value "0"
+
+          Write-Host "[OK] Performance tuning completed."
+
+      - name: Install and connect Tailscale
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
+
+          if (-not (Test-Path $ts)) {
+            $url = "https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi"
+            $dst = "$env:TEMP\tailscale.msi"
+            Invoke-WebRequest -Uri $url -OutFile $dst
+            $proc = Start-Process msiexec.exe -ArgumentList "/i", "`"$dst`"", "/quiet", "/norestart" -Wait -PassThru
+            Remove-Item $dst -Force -ErrorAction SilentlyContinue
+            if ($proc.ExitCode -ne 0) {
+              throw "Tailscale installation failed: $($proc.ExitCode)"
+            }
+          }
+
+          if (-not (Test-Path $ts)) {
+            throw "tailscale.exe was not found after installation."
+          }
+
+          & $ts logout 2>&1 | Out-Null
+          $LASTEXITCODE = 0
+
+          & $ts up --authkey="$env:TS_AUTHKEY" --hostname="$env:TS_HOSTNAME" --accept-dns=true --accept-routes=true --reset --shields-up=false
+          $upExit = $LASTEXITCODE
+          if ($upExit -ne 0) {
+            throw "Tailscale failed to connect. Exit code: $upExit"
+          }
+
+          Start-Sleep -Seconds 5
+          $ip4 = (& $ts ip -4 2>$null | Select-Object -First 1)
+          $ip4 = "$ip4".Trim()
+          if ([string]::IsNullOrWhiteSpace($ip4)) {
+            throw "Tailscale did not return an IPv4 address."
+          }
+
+          "TAILSCALE_IP=$ip4" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Tailscale IP: $ip4"
+
+          # Read DERP diagnostics without making latency a fatal condition
+          $nc = (& $ts netcheck 2>&1 | Out-String)
+          $LASTEXITCODE = 0
+          $latencies = @()
+          foreach ($line in ($nc -split "`n")) {
+            $lm = [regex]::Match($line, '^\s*-\s*(.+?):\s*([0-9]+\.?[0-9]*)\s*ms')
+            if ($lm.Success) {
+              $latencies += [double]$lm.Groups[2].Value
+            }
+          }
+
+          $nearestMs = if ($latencies.Count -gt 0) {
+            ($latencies | Measure-Object -Minimum).Minimum
+          } else {
+            9999
+          }
+          "NEAREST_DERP_MS=$nearestMs" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Nearest DERP latency: ${nearestMs}ms"
+
+          $maxDerp = [int]$env:MAX_DERP_MS
+          if ($maxDerp -gt 0 -and $nearestMs -gt $maxDerp) {
+            Write-Warning "DERP latency ${nearestMs}ms is above ${maxDerp}ms. This is a warning only."
+          }
+
+          $exitNode = $env:TS_EXIT_NODE_INPUT.Trim()
+          if ($exitNode.Length -gt 0) {
+            & $ts set --exit-node="$exitNode" --exit-node-allow-lan-access=true
+            $exitCode = $LASTEXITCODE
+            if ($exitCode -ne 0) {
+              throw "Failed to configure the requested exit node. Exit code: $exitCode"
+            }
+            Write-Host "Exit node configured: $exitNode"
+          }
+
+      - name: Check Tailscale connection (P2P is automatic)
+        shell: pwsh
+        run: |
+          $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
+          if (-not (Test-Path $ts)) {
+            throw "Tailscale executable not found."
+          }
+
+          # Tailscale chooses direct P2P or DERP relay automatically.
+          # Do not ping 100.100.100.100 as a method of forcing P2P.
+          $status = & $ts status 2>&1 | Out-String
+          $statusExit = $LASTEXITCODE
+          Write-Host $status
+
+          if ($statusExit -ne 0) {
+            throw "Tailscale status check failed: $statusExit"
+          }
+
+          Write-Host "[OK] Tailscale is connected. Direct/DERP path is selected automatically."
+          exit 0
+
+      - name: Enable RDP and Firewall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $u = $env:RDP_USER
+          $p = $env:RDP_PASS
+          $sec = ConvertTo-SecureString $p -AsPlainText -Force
+
+          $existing = Get-LocalUser -Name $u -ErrorAction SilentlyContinue
+          if (-not $existing) {
+            New-LocalUser -Name $u -Password $sec -AccountNeverExpires | Out-Null
+          } else {
+            Set-LocalUser -Name $u -Password $sec -AccountNeverExpires
+            Enable-LocalUser -Name $u
+          }
+
+          Add-LocalGroupMember -Group "Administrators" -Member $u -ErrorAction SilentlyContinue
+          Add-LocalGroupMember -Group "Remote Desktop Users" -Member $u -ErrorAction SilentlyContinue
+
+          Set-ItemProperty "HKLM:\System\CurrentControlSet\Control\Terminal Server" -Name fDenyTSConnections -Value 0
+          Enable-NetFirewallRule -DisplayGroup "Remote Desktop" | Out-Null
+          Write-Host "[OK] RDP enabled."
+
+
+      - name: RDP Low-Lag Tune
+        shell: pwsh
+        run: |
+          $cd = [int]$env:COLOR_DEPTH
+          $rdpTcp = "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp"
+
+          Set-ItemProperty $rdpTcp -Name "ColorDepth" -Type DWord -Value $cd
+          Set-ItemProperty $rdpTcp -Name "fDisableWallpaper" -Type DWord -Value 1
+          Set-ItemProperty $rdpTcp -Name "fDisableThemes" -Type DWord -Value 1
+          Set-ItemProperty $rdpTcp -Name "fDisableMenuAnim" -Type DWord -Value 1
+          Set-ItemProperty $rdpTcp -Name "fDisableCursorBlink" -Type DWord -Value 1
+          Set-ItemProperty $rdpTcp -Name "KeepAliveInterval" -Type DWord -Value 1
+
+          Write-Host "[OK] RDP low-lag settings applied."
+
+      - name: Generate RDP File
+        shell: pwsh
+        run: |
+          $DESK_W = 1920
+          $DESK_H = 1080
+          $BPP = switch ([int]$env:COLOR_DEPTH) {
+            1 { 8 }
+            2 { 15 }
+            3 { 16 }
+            4 { 24 }
+            5 { 32 }
+            default { 8 }
+          }
+
+          $rdpPath = "$env:RUNNER_TEMP\bullet.rdp"
+          $lines = @(
+            "full address:s:$env:TAILSCALE_IP:3389",
+            "username:s:$env:RDP_USER",
+            "prompt for credentials:i:1",
+            "desktopwidth:i:$DESK_W",
+            "desktopheight:i:$DESK_H",
+            "session bpp:i:$BPP",
+            "compression:i:1",
+            "redirectclipboard:i:1",
+            "redirectdrives:i:0",
+            "disable themes:i:1",
+            "disable wallpaper:i:1",
+            "disable full window drag:i:1",
+            "disable menu anims:i:1",
+            "allow font smoothing:i:0",
+            "allow desktop composition:i:0",
+            "connection type:i:6",
+            "networkautodetect:i:0",
+            "bandwidthautodetect:i:0"
+          )
+
+          ($lines -join "`r`n") + "`r`n" | Set-Content -Path $rdpPath -Encoding ASCII
+          "RDP_FILE_PATH=$rdpPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "[OK] RDP file created: $rdpPath"
+          Write-Host "Connect using: mstsc /v:$env:TAILSCALE_IP"
+
+      - name: get max speed ultimate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'SilentlyContinue'
           Write-Host "=== GET MAX SPEED START ==="
 
           # ========== 1. Power Plan Ultimate Performance ==========
@@ -342,13 +556,20 @@ jobs:
             if (Test-Path $p) {
               try {
                 Write-Host "Removing: $p"
+                # Take ownership and grant full control silently
                 takeown /f $p /r /d y 2>$null | Out-Null
                 icacls $p /grant Administrators:F /t /c /q 2>$null | Out-Null
+                
+                # Use cmd rd for speed, ignore errors (locked files)
                 cmd /c "rd /s /q `"$p`"" 2>$null
+                
+                # Fallback: if folder still exists (rare), try PowerShell remove with error silence
                 if (Test-Path $p) {
                   Remove-Item -Path $p -Recurse -Force -ErrorAction SilentlyContinue
                 }
-              } catch {}
+              } catch {
+                # Silent skip on total failure
+              }
             }
           }
 
@@ -360,188 +581,15 @@ jobs:
           [System.GC]::Collect()
           [System.GC]::WaitForPendingFinalizers()
 
+          # Disable Superfetch / Prefetch leftovers
           Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters" -Name "EnablePrefetcher" -Value 0 -Force -ErrorAction SilentlyContinue
           Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters" -Name "EnableSuperfetch" -Value 0 -Force -ErrorAction SilentlyContinue
 
+          # Priority boost for interactive + RDP
           Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl" -Name "Win32PrioritySeparation" -Value 38 -Force
 
           Write-Host "=== GET MAX SPEED DONE ==="
           Write-Host "[OK] All non-essential services killed, audio kept, folders cleaned, TCP + RDP locked to max speed."
-
-      - name: Install and connect Tailscale
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
-
-          if (-not (Test-Path $ts)) {
-            $url = "https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi"
-            $dst = "$env:TEMP\tailscale.msi"
-            Invoke-WebRequest -Uri $url -OutFile $dst
-            $proc = Start-Process msiexec.exe -ArgumentList "/i", "`"$dst`"", "/quiet", "/norestart" -Wait -PassThru
-            Remove-Item $dst -Force -ErrorAction SilentlyContinue
-            if ($proc.ExitCode -ne 0) {
-              throw "Tailscale installation failed: $($proc.ExitCode)"
-            }
-          }
-
-          if (-not (Test-Path $ts)) {
-            throw "tailscale.exe was not found after installation."
-          }
-
-          & $ts logout 2>&1 | Out-Null
-          $LASTEXITCODE = 0
-
-          & $ts up --authkey="$env:TS_AUTHKEY" --hostname="$env:TS_HOSTNAME" --accept-dns=true --accept-routes=true --reset --shields-up=false
-          $upExit = $LASTEXITCODE
-          if ($upExit -ne 0) {
-            throw "Tailscale failed to connect. Exit code: $upExit"
-          }
-
-          Start-Sleep -Seconds 5
-          $ip4 = (& $ts ip -4 2>$null | Select-Object -First 1)
-          $ip4 = "$ip4".Trim()
-          if ([string]::IsNullOrWhiteSpace($ip4)) {
-            throw "Tailscale did not return an IPv4 address."
-          }
-
-          "TAILSCALE_IP=$ip4" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "Tailscale IP: $ip4"
-
-          # Read DERP diagnostics without making latency a fatal condition
-          $nc = (& $ts netcheck 2>&1 | Out-String)
-          $LASTEXITCODE = 0
-          $latencies = @()
-          foreach ($line in ($nc -split "`n")) {
-            $lm = [regex]::Match($line, '^\s*-\s*(.+?):\s*([0-9]+\.?[0-9]*)\s*ms')
-            if ($lm.Success) {
-              $latencies += [double]$lm.Groups[2].Value
-            }
-          }
-
-          $nearestMs = if ($latencies.Count -gt 0) {
-            ($latencies | Measure-Object -Minimum).Minimum
-          } else {
-            9999
-          }
-          "NEAREST_DERP_MS=$nearestMs" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "Nearest DERP latency: ${nearestMs}ms"
-
-          $maxDerp = [int]$env:MAX_DERP_MS
-          if ($maxDerp -gt 0 -and $nearestMs -gt $maxDerp) {
-            Write-Warning "DERP latency ${nearestMs}ms is above ${maxDerp}ms. This is a warning only."
-          }
-
-          $exitNode = $env:TS_EXIT_NODE_INPUT.Trim()
-          if ($exitNode.Length -gt 0) {
-            & $ts set --exit-node="$exitNode" --exit-node-allow-lan-access=true
-            $exitCode = $LASTEXITCODE
-            if ($exitCode -ne 0) {
-              throw "Failed to configure the requested exit node. Exit code: $exitCode"
-            }
-            Write-Host "Exit node configured: $exitNode"
-          }
-
-      - name: Check Tailscale connection (P2P is automatic)
-        shell: pwsh
-        run: |
-          $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
-          if (-not (Test-Path $ts)) {
-            throw "Tailscale executable not found."
-          }
-
-          $status = & $ts status 2>&1 | Out-String
-          $statusExit = $LASTEXITCODE
-          Write-Host $status
-
-          if ($statusExit -ne 0) {
-            throw "Tailscale status check failed: $statusExit"
-          }
-
-          Write-Host "[OK] Tailscale is connected. Direct/DERP path is selected automatically."
-          exit 0
-
-      - name: Enable RDP and Firewall
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $u = $env:RDP_USER
-          $p = $env:RDP_PASS
-          $sec = ConvertTo-SecureString $p -AsPlainText -Force
-
-          $existing = Get-LocalUser -Name $u -ErrorAction SilentlyContinue
-          if (-not $existing) {
-            New-LocalUser -Name $u -Password $sec -AccountNeverExpires | Out-Null
-          } else {
-            Set-LocalUser -Name $u -Password $sec -AccountNeverExpires
-            Enable-LocalUser -Name $u
-          }
-
-          Add-LocalGroupMember -Group "Administrators" -Member $u -ErrorAction SilentlyContinue
-          Add-LocalGroupMember -Group "Remote Desktop Users" -Member $u -ErrorAction SilentlyContinue
-
-          Set-ItemProperty "HKLM:\System\CurrentControlSet\Control\Terminal Server" -Name fDenyTSConnections -Value 0
-          Enable-NetFirewallRule -DisplayGroup "Remote Desktop" | Out-Null
-          Write-Host "[OK] RDP enabled."
-
-
-      - name: RDP Low-Lag Tune
-        shell: pwsh
-        run: |
-          $cd = [int]$env:COLOR_DEPTH
-          $rdpTcp = "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp"
-
-          Set-ItemProperty $rdpTcp -Name "ColorDepth" -Type DWord -Value $cd
-          Set-ItemProperty $rdpTcp -Name "fDisableWallpaper" -Type DWord -Value 1
-          Set-ItemProperty $rdpTcp -Name "fDisableThemes" -Type DWord -Value 1
-          Set-ItemProperty $rdpTcp -Name "fDisableMenuAnim" -Type DWord -Value 1
-          Set-ItemProperty $rdpTcp -Name "fDisableCursorBlink" -Type DWord -Value 1
-          Set-ItemProperty $rdpTcp -Name "KeepAliveInterval" -Type DWord -Value 1
-
-          Write-Host "[OK] RDP low-lag settings applied."
-
-      - name: Generate RDP File
-        shell: pwsh
-        run: |
-          $DESK_W = 1920
-          $DESK_H = 1080
-          $BPP = switch ([int]$env:COLOR_DEPTH) {
-            1 { 8 }
-            2 { 15 }
-            3 { 16 }
-            4 { 24 }
-            5 { 32 }
-            default { 8 }
-          }
-
-          $rdpPath = "$env:RUNNER_TEMP\bullet.rdp"
-          $lines = @(
-            "full address:s:$env:TAILSCALE_IP:3389",
-            "username:s:$env:RDP_USER",
-            "prompt for credentials:i:1",
-            "desktopwidth:i:$DESK_W",
-            "desktopheight:i:$DESK_H",
-            "session bpp:i:$BPP",
-            "compression:i:1",
-            "redirectclipboard:i:1",
-            "redirectdrives:i:0",
-            "disable themes:i:1",
-            "disable wallpaper:i:1",
-            "disable full window drag:i:1",
-            "disable menu anims:i:1",
-            "allow font smoothing:i:0",
-            "allow desktop composition:i:0",
-            "connection type:i:6",
-            "networkautodetect:i:0",
-            "bandwidthautodetect:i:0"
-          )
-
-          ($lines -join "`r`n") + "`r`n" | Set-Content -Path $rdpPath -Encoding ASCII
-          "RDP_FILE_PATH=$rdpPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "[OK] RDP file created: $rdpPath"
-          Write-Host "Connect using: mstsc /v:$env:TAILSCALE_IP"
-
-
 
       - name: Keepalive and connection monitor
         shell: pwsh
