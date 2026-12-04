@@ -202,40 +202,171 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'SilentlyContinue'
+          Write-Host "=== GET MAX SPEED START ==="
 
-          # Power plan and sleep settings
+          # ========== 1. Power Plan Ultimate Performance ==========
+          powercfg /duplicatescheme e9a42b02-d5df-448d-aa00-03f14749eb61 2>$null
           powercfg /setactive e9a42b02-d5df-448d-aa00-03f14749eb61
           powercfg /change monitor-timeout-ac 0
           powercfg /change standby-timeout-ac 0
+          powercfg /change disk-timeout-ac 0
           powercfg /hibernate off
+          powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMIN 100
+          powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMAX 100
+          powercfg /setactive SCHEME_CURRENT
 
-          # Keep Microsoft Defender enabled. Disabling security services is not recommended.
-
-          # Disable selected nonessential services when available
-          $svcs = @(
-            'SysMain','WSearch','DiagTrack','dmwappushservice',
-            'MapsBroker','RetailDemo','RemoteRegistry','Spooler'
+          # ========== 2. Keep ONLY Audio + RDP essential services ==========
+          $kill = @(
+            'SysMain','WSearch','DiagTrack','dmwappushservice','MapsBroker','RetailDemo',
+            'RemoteRegistry','Spooler','Fax','XblAuthManager','XblGameSave','XboxGipSvc','XboxNetApiSvc',
+            'WMPNetworkSvc','WbioSrvc','WPCSvc','TabletInputService','TapiSrv','SCardSvr',
+            'SensrSvc','SensorService','SensorDataService','PhoneSvc','PcaSvc','NcbService',
+            'NgcSvc','NgcCtnrSvc','NaturalAuthentication','lfsvc','iphlpsvc','FontCache',
+            'FontCache3.0.0.0','DusmSvc','DoSvc','BITS','wuauserv','UsoSvc','WaaSMedicSvc',
+            'edgeupdate','edgeupdatem','GoogleChromeElevationService','gupdate','gupdatem',
+            'AdobeARMservice','ClickToRunSvc','CcmExec','CscService','TrkWks','WdiServiceHost',
+            'WdiSystemHost','DPS','WerSvc','wercplsupport','PNRPsvc','p2psvc','p2pimsvc',
+            'PeerDistSvc','QWAVE','RmSvc','SEMgrSvc','SharedAccess','SSDPSRV','upnphost',
+            'WpnService','WpnUserService','CDPSvc','CDPUserSvc','OneSyncSvc','MessagingService',
+            'BcastDVRUserService','CaptureService','cbdhsvc','ConsentUxUserSvc','CredentialEnrollmentManagerUserSvc',
+            'DeviceAssociationBrokerSvc','DevicePickerUserSvc','DevicesFlowUserSvc','PrintWorkflowUserSvc',
+            'UserDataSvc','UnistoreSvc','WpnUserService'
           )
-          foreach ($s in $svcs) {
-            try { Stop-Service -Name $s -Force -ErrorAction SilentlyContinue } catch {}
+
+          foreach ($s in $kill) {
+            try {
+              Stop-Service -Name $s -Force -ErrorAction SilentlyContinue
+              Set-Service -Name $s -StartupType Disabled -ErrorAction SilentlyContinue
+            } catch {}
           }
 
-          # Conservative TCP settings; unsupported options are ignored
-          netsh int tcp set global autotuninglevel=normal
+          # Force audio services ON
+          foreach ($a in @('AudioSrv','AudioEndpointBuilder')) {
+            try {
+              Set-Service -Name $a -StartupType Automatic -ErrorAction SilentlyContinue
+              Start-Service -Name $a -ErrorAction SilentlyContinue
+            } catch {}
+          }
+
+          # ========== 3. Aggressive TCP + Network Stack for max RDP speed ==========
+          netsh int tcp set global autotuninglevel=experimental
           netsh int tcp set global rss=enabled
+          netsh int tcp set global chimney=enabled
+          netsh int tcp set global dca=enabled
+          netsh int tcp set global netdma=enabled
+          netsh int tcp set global congestionprovider=ctcp
+          netsh int tcp set global ecncapability=enabled
+          netsh int tcp set global timestamps=disabled
+          netsh int tcp set global initialRto=2000
+          netsh int tcp set global rsc=disabled
+          netsh int tcp set global nonsackrttresiliency=disabled
+          netsh int tcp set global maxsynretransmissions=2
           netsh int tcp set heuristics disabled
+          netsh int tcp set supplemental template=internet congestionprovider=ctcp
+          netsh int ipv4 set dynamicport tcp start=1025 num=64511
+          netsh int ipv4 set dynamicport udp start=1025 num=64511
 
-          # Reduce UI effects
-          $pers = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
-          if (-not (Test-Path $pers)) {
-            New-Item -Path $pers -Force | Out-Null
+          # ========== 4. RDP Registry Max Speed Lock ==========
+          $rdpTcp = "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp"
+          $ts = "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server"
+
+          Set-ItemProperty $rdpTcp -Name "ColorDepth" -Type DWord -Value 1 -Force
+          Set-ItemProperty $rdpTcp -Name "fDisableWallpaper" -Type DWord -Value 1 -Force
+          Set-ItemProperty $rdpTcp -Name "fDisableThemes" -Type DWord -Value 1 -Force
+          Set-ItemProperty $rdpTcp -Name "fDisableMenuAnim" -Type DWord -Value 1 -Force
+          Set-ItemProperty $rdpTcp -Name "fDisableCursorBlink" -Type DWord -Value 1 -Force
+          Set-ItemProperty $rdpTcp -Name "fDisableCursorShadow" -Type DWord -Value 1 -Force
+          Set-ItemProperty $rdpTcp -Name "fDisableFullWindowDrag" -Type DWord -Value 1 -Force
+          Set-ItemProperty $rdpTcp -Name "fEnableWin8HorizScroll" -Type DWord -Value 0 -Force
+          Set-ItemProperty $rdpTcp -Name "KeepAliveInterval" -Type DWord -Value 1 -Force
+          Set-ItemProperty $rdpTcp -Name "MaxIdleTime" -Type DWord -Value 0 -Force
+          Set-ItemProperty $rdpTcp -Name "MaxConnectionTime" -Type DWord -Value 0 -Force
+          Set-ItemProperty $rdpTcp -Name "MaxDisconnectionTime" -Type DWord -Value 0 -Force
+          Set-ItemProperty $ts -Name "fDenyTSConnections" -Type DWord -Value 0 -Force
+          Set-ItemProperty $ts -Name "fSingleSessionPerUser" -Type DWord -Value 0 -Force
+
+          # Disable visual effects system-wide
+          $vis = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects"
+          if (-not (Test-Path $vis)) { New-Item $vis -Force | Out-Null }
+          Set-ItemProperty $vis -Name "VisualFXSetting" -Type DWord -Value 2 -Force
+
+          Set-ItemProperty "HKCU:\Control Panel\Desktop" -Name "DragFullWindows" -Value "0" -Force
+          Set-ItemProperty "HKCU:\Control Panel\Desktop" -Name "FontSmoothing" -Value "0" -Force
+          Set-ItemProperty "HKCU:\Control Panel\Desktop" -Name "UserPreferencesMask" -Value ([byte[]](0x90,0x12,0x03,0x80,0x10,0x00,0x00,0x00)) -Force
+          Set-ItemProperty "HKCU:\Control Panel\Desktop\WindowMetrics" -Name "MinAnimate" -Value "0" -Force
+          Set-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name "ListviewAlphaSelect" -Value 0 -Force
+          Set-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name "ListviewShadow" -Value 0 -Force
+          Set-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name "TaskbarAnimations" -Value 0 -Force
+          Set-ItemProperty "HKCU:\Software\Microsoft\Windows\DWM" -Name "EnableAeroPeek" -Value 0 -Force
+          Set-ItemProperty "HKCU:\Software\Microsoft\Windows\DWM" -Name "AlwaysHibernateThumbnails" -Value 0 -Force
+
+          # ========== 5. Lightning Fast Deletion with Skip-Lock Logic ==========
+          $toDelete = @(
+            "C:\actionarchivecache",
+            "C:\actions-runner",
+            "C:\aliyun-cli",
+            "C:\Android",
+            "C:\azureCli",
+            "C:\azureDevOpsCli",
+            "C:\cobertura-2.1.1",
+            "C:\ghcup",
+            "C:\hostedtoolcache",
+            "C:\image",
+            "C:\Julia",
+            "C:\mingw32",
+            "C:\mingw64",
+            "C:\Miniconda",
+            "C:\Modules",
+            "C:\msys64",
+            "C:\npm",
+            "C:\Packages",
+            "C:\PerfLogs",
+            "C:\post-generation",
+            "C:\PostgreSQL",
+            "C:\PSModuleAnalysisCachePath",
+            "C:\rtools45",
+            "C:\selenium",
+            "C:\SeleniumWebDrivers",
+            "C:\shells",
+            "C:\Strawberry",
+            "C:\vcpkg",
+            "C:\WindowsAzure",
+            "C:\appverifUI.dll",
+            "C:\imagedata",
+            "C:\software-report",
+            "C:\software-report.md",
+            "C:\vfcompat.dll"
+          )
+
+          foreach ($p in $toDelete) {
+            if (Test-Path $p) {
+              try {
+                Write-Host "Removing: $p"
+                takeown /f $p /r /d y 2>$null | Out-Null
+                icacls $p /grant Administrators:F /t /c /q 2>$null | Out-Null
+                cmd /c "rd /s /q `"$p`"" 2>$null
+                if (Test-Path $p) {
+                  Remove-Item -Path $p -Recurse -Force -ErrorAction SilentlyContinue
+                }
+              } catch {}
+            }
           }
-          Set-ItemProperty -Path $pers -Name "EnableTransparency" -Value 0
-          Set-ItemProperty -Path "HKCU:\Control Panel\Desktop" -Name "DragFullWindows" -Value "0"
-          Set-ItemProperty -Path "HKCU:\Control Panel\Desktop" -Name "FontSmoothing" -Value "0"
-          Set-ItemProperty -Path "HKCU:\Control Panel\Desktop\WindowMetrics" -Name "MinAnimate" -Value "0"
 
-          Write-Host "[OK] Performance tuning completed."
+          # Clean Temp but leave the folder itself
+          Get-ChildItem "C:\Windows\Temp\*" -Recurse -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+          Get-ChildItem "$env:TEMP\*" -Recurse -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+
+          # ========== 6. Extra memory + disk pressure relief ==========
+          [System.GC]::Collect()
+          [System.GC]::WaitForPendingFinalizers()
+
+          Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters" -Name "EnablePrefetcher" -Value 0 -Force -ErrorAction SilentlyContinue
+          Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters" -Name "EnableSuperfetch" -Value 0 -Force -ErrorAction SilentlyContinue
+
+          Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl" -Name "Win32PrioritySeparation" -Value 38 -Force
+
+          Write-Host "=== GET MAX SPEED DONE ==="
+          Write-Host "[OK] All non-essential services killed, audio kept, folders cleaned, TCP + RDP locked to max speed."
 
       - name: Install and connect Tailscale
         shell: pwsh
@@ -319,8 +450,6 @@ jobs:
             throw "Tailscale executable not found."
           }
 
-          # Tailscale chooses direct P2P or DERP relay automatically.
-          # Do not ping 100.100.100.100 as a method of forcing P2P.
           $status = & $ts status 2>&1 | Out-String
           $statusExit = $LASTEXITCODE
           Write-Host $status
@@ -412,183 +541,7 @@ jobs:
           Write-Host "[OK] RDP file created: $rdpPath"
           Write-Host "Connect using: mstsc /v:$env:TAILSCALE_IP"
 
-      - name: get max speed
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'SilentlyContinue'
-          Write-Host "=== GET MAX SPEED START ==="
 
-          # ========== 1. Power Plan Ultimate Performance ==========
-          powercfg /duplicatescheme e9a42b02-d5df-448d-aa00-03f14749eb61 2>$null
-          powercfg /setactive e9a42b02-d5df-448d-aa00-03f14749eb61
-          powercfg /change monitor-timeout-ac 0
-          powercfg /change standby-timeout-ac 0
-          powercfg /change disk-timeout-ac 0
-          powercfg /hibernate off
-          powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMIN 100
-          powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMAX 100
-          powercfg /setactive SCHEME_CURRENT
-
-          # ========== 2. Keep ONLY Audio + RDP essential services ==========
-          # Services we KEEP (do not touch):
-          # TermService, UmRdpService, SessionEnv, AudioSrv, AudioEndpointBuilder, RpcSs, DcomLaunch, RpcEptMapper, LanmanServer, LanmanWorkstation, Dhcp, Dnscache, EventLog, PlugPlay, Power, Schedule, Winmgmt, BFE, MpsSvc, NlaSvc, Netman, nsi, CryptSvc, LSM, SamSs, WinDefend (leave it)
-
-          $kill = @(
-            'SysMain','WSearch','DiagTrack','dmwappushservice','MapsBroker','RetailDemo',
-            'RemoteRegistry','Spooler','Fax','XblAuthManager','XblGameSave','XboxGipSvc','XboxNetApiSvc',
-            'WMPNetworkSvc','WbioSrvc','WPCSvc','TabletInputService','TapiSrv','SCardSvr',
-            'SensrSvc','SensorService','SensorDataService','PhoneSvc','PcaSvc','NcbService',
-            'NgcSvc','NgcCtnrSvc','NaturalAuthentication','lfsvc','iphlpsvc','FontCache',
-            'FontCache3.0.0.0','DusmSvc','DoSvc','BITS','wuauserv','UsoSvc','WaaSMedicSvc',
-            'edgeupdate','edgeupdatem','GoogleChromeElevationService','gupdate','gupdatem',
-            'AdobeARMservice','ClickToRunSvc','CcmExec','CscService','TrkWks','WdiServiceHost',
-            'WdiSystemHost','DPS','WerSvc','wercplsupport','PNRPsvc','p2psvc','p2pimsvc',
-            'PeerDistSvc','QWAVE','RmSvc','SEMgrSvc','SharedAccess','SSDPSRV','upnphost',
-            'WpnService','WpnUserService','CDPSvc','CDPUserSvc','OneSyncSvc','MessagingService',
-            'BcastDVRUserService','CaptureService','cbdhsvc','ConsentUxUserSvc','CredentialEnrollmentManagerUserSvc',
-            'DeviceAssociationBrokerSvc','DevicePickerUserSvc','DevicesFlowUserSvc','PrintWorkflowUserSvc',
-            'UserDataSvc','UnistoreSvc','WpnUserService'
-          )
-
-          foreach ($s in $kill) {
-            try {
-              Stop-Service -Name $s -Force -ErrorAction SilentlyContinue
-              Set-Service -Name $s -StartupType Disabled -ErrorAction SilentlyContinue
-            } catch {}
-          }
-
-          # Force audio services ON
-          foreach ($a in @('AudioSrv','AudioEndpointBuilder')) {
-            try {
-              Set-Service -Name $a -StartupType Automatic -ErrorAction SilentlyContinue
-              Start-Service -Name $a -ErrorAction SilentlyContinue
-            } catch {}
-          }
-
-          # ========== 3. Aggressive TCP + Network Stack for max RDP speed ==========
-          netsh int tcp set global autotuninglevel=experimental
-          netsh int tcp set global rss=enabled
-          netsh int tcp set global chimney=enabled
-          netsh int tcp set global dca=enabled
-          netsh int tcp set global netdma=enabled
-          netsh int tcp set global congestionprovider=ctcp
-          netsh int tcp set global ecncapability=enabled
-          netsh int tcp set global timestamps=disabled
-          netsh int tcp set global initialRto=2000
-          netsh int tcp set global rsc=disabled
-          netsh int tcp set global nonsackrttresiliency=disabled
-          netsh int tcp set global maxsynretransmissions=2
-          netsh int tcp set heuristics disabled
-          netsh int tcp set supplemental template=internet congestionprovider=ctcp
-          netsh int ipv4 set dynamicport tcp start=1025 num=64511
-          netsh int ipv4 set dynamicport udp start=1025 num=64511
-
-          # ========== 4. RDP Registry Max Speed Lock ==========
-          $rdpTcp = "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp"
-          $ts = "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server"
-
-          Set-ItemProperty $rdpTcp -Name "ColorDepth" -Type DWord -Value 1 -Force
-          Set-ItemProperty $rdpTcp -Name "fDisableWallpaper" -Type DWord -Value 1 -Force
-          Set-ItemProperty $rdpTcp -Name "fDisableThemes" -Type DWord -Value 1 -Force
-          Set-ItemProperty $rdpTcp -Name "fDisableMenuAnim" -Type DWord -Value 1 -Force
-          Set-ItemProperty $rdpTcp -Name "fDisableCursorBlink" -Type DWord -Value 1 -Force
-          Set-ItemProperty $rdpTcp -Name "fDisableCursorShadow" -Type DWord -Value 1 -Force
-          Set-ItemProperty $rdpTcp -Name "fDisableFullWindowDrag" -Type DWord -Value 1 -Force
-          Set-ItemProperty $rdpTcp -Name "fEnableWin8HorizScroll" -Type DWord -Value 0 -Force
-          Set-ItemProperty $rdpTcp -Name "KeepAliveInterval" -Type DWord -Value 1 -Force
-          Set-ItemProperty $rdpTcp -Name "MaxIdleTime" -Type DWord -Value 0 -Force
-          Set-ItemProperty $rdpTcp -Name "MaxConnectionTime" -Type DWord -Value 0 -Force
-          Set-ItemProperty $rdpTcp -Name "MaxDisconnectionTime" -Type DWord -Value 0 -Force
-          Set-ItemProperty $ts -Name "fDenyTSConnections" -Type DWord -Value 0 -Force
-          Set-ItemProperty $ts -Name "fSingleSessionPerUser" -Type DWord -Value 0 -Force
-
-          # Disable visual effects system-wide
-          $vis = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects"
-          if (-not (Test-Path $vis)) { New-Item $vis -Force | Out-Null }
-          Set-ItemProperty $vis -Name "VisualFXSetting" -Type DWord -Value 2 -Force
-
-          Set-ItemProperty "HKCU:\Control Panel\Desktop" -Name "DragFullWindows" -Value "0" -Force
-          Set-ItemProperty "HKCU:\Control Panel\Desktop" -Name "FontSmoothing" -Value "0" -Force
-          Set-ItemProperty "HKCU:\Control Panel\Desktop" -Name "UserPreferencesMask" -Value ([byte[]](0x90,0x12,0x03,0x80,0x10,0x00,0x00,0x00)) -Force
-          Set-ItemProperty "HKCU:\Control Panel\Desktop\WindowMetrics" -Name "MinAnimate" -Value "0" -Force
-          Set-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name "ListviewAlphaSelect" -Value 0 -Force
-          Set-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name "ListviewShadow" -Value 0 -Force
-          Set-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name "TaskbarAnimations" -Value 0 -Force
-          Set-ItemProperty "HKCU:\Software\Microsoft\Windows\DWM" -Name "EnableAeroPeek" -Value 0 -Force
-          Set-ItemProperty "HKCU:\Software\Microsoft\Windows\DWM" -Name "AlwaysHibernateThumbnails" -Value 0 -Force
-
-          # ========== 5. Delete non-essential folders (keep RDP-critical) ==========
-          # KEEP forever: Windows, Program Files, Program Files (x86), Users, inetpub (sometimes used), Temp (system needs it), tools (sometimes runners need)
-          # Everything else from your list gets removed if present
-
-          $toDelete = @(
-            "C:\actionarchivecache",
-            "C:\actions-runner",
-            "C:\aliyun-cli",
-            "C:\Android",
-            "C:\azureCli",
-            "C:\azureDevOpsCli",
-            "C:\cobertura-2.1.1",
-            "C:\ghcup",
-            "C:\hostedtoolcache",
-            "C:\image",
-            "C:\Julia",
-            "C:\mingw32",
-            "C:\mingw64",
-            "C:\Miniconda",
-            "C:\Modules",
-            "C:\msys64",
-            "C:\npm",
-            "C:\Packages",
-            "C:\PerfLogs",
-            "C:\post-generation",
-            "C:\PostgreSQL",
-            "C:\PSModuleAnalysisCachePath",
-            "C:\rtools45",
-            "C:\selenium",
-            "C:\SeleniumWebDrivers",
-            "C:\shells",
-            "C:\Strawberry",
-            "C:\vcpkg",
-            "C:\WindowsAzure",
-            "C:\appverifUI.dll",
-            "C:\imagedata",
-            "C:\software-report",
-            "C:\software-report.md",
-            "C:\vfcompat.dll"
-          )
-
-          foreach ($p in $toDelete) {
-            if (Test-Path $p) {
-              try {
-                Write-Host "Removing: $p"
-                takeown /f $p /r /d y 2>$null | Out-Null
-                icacls $p /grant Administrators:F /t /c /q 2>$null | Out-Null
-                Remove-Item -Path $p -Recurse -Force -ErrorAction SilentlyContinue
-              } catch {
-                Write-Host "Skip locked: $p"
-              }
-            }
-          }
-
-          # Clean Temp but leave the folder itself
-          Get-ChildItem "C:\Windows\Temp\*" -Recurse -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-          Get-ChildItem "$env:TEMP\*" -Recurse -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-
-          # ========== 6. Extra memory + disk pressure relief ==========
-          # Clear standby list style pressure (best effort)
-          [System.GC]::Collect()
-          [System.GC]::WaitForPendingFinalizers()
-
-          # Disable Superfetch / Prefetch leftovers
-          Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters" -Name "EnablePrefetcher" -Value 0 -Force -ErrorAction SilentlyContinue
-          Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters" -Name "EnableSuperfetch" -Value 0 -Force -ErrorAction SilentlyContinue
-
-          # Priority boost for interactive + RDP
-          Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl" -Name "Win32PrioritySeparation" -Value 38 -Force
-
-          Write-Host "=== GET MAX SPEED DONE ==="
-          Write-Host "[OK] All non-essential services killed, audio kept, folders cleaned, TCP + RDP locked to max speed."
 
       - name: Keepalive and connection monitor
         shell: pwsh
