@@ -1,3 +1,5 @@
+color depth 8 فقط
+
 name: RDP 16RAM FAST v4
 
 on:
@@ -39,10 +41,6 @@ on:
         description: "Chrome Remote Desktop PIN"
         required: false
         default: "123456"
-      color_depth:
-        description: "Color depth: 1=8bit 2=15bit 3=16bit 4=24bit 5=32bit"
-        required: false
-        default: "1"
       max_derp_ms:
         description: "Warn if nearest DERP latency exceeds this value (0=disable)"
         required: false
@@ -96,7 +94,6 @@ jobs:
       QUICK_TEST_INPUT: ${{ inputs.quick_test }}
       RUNTIME_INPUT: ${{ inputs.runtime_minutes }}
       TS_EXIT_NODE_INPUT: ${{ inputs.ts_exit_node }}
-      COLOR_DEPTH_INPUT: ${{ inputs.color_depth }}
       MAX_DERP_MS_INPUT: ${{ inputs.max_derp_ms }}
 
     steps:
@@ -174,9 +171,8 @@ jobs:
           if ($runtime -lt 1) { $runtime = 359 }
           "RUNTIME_MINUTES=$runtime" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-          $cd = Int-Or $env:COLOR_DEPTH_INPUT 1
-          if ($cd -lt 1) { $cd = 1 }
-          if ($cd -gt 5) { $cd = 5 }
+          # Fixed color depth: 8-bit only
+          $cd = 1
           "COLOR_DEPTH=$cd" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
           $maxDerp = Int-Or $env:MAX_DERP_MS_INPUT 90
@@ -332,16 +328,10 @@ jobs:
       - name: Generate RDP File
         shell: pwsh
         run: |
-          $DESK_W = 1920
-          $DESK_H = 1080
-          $BPP = switch ([int]$env:COLOR_DEPTH) {
-            1 { 8 }
-            2 { 15 }
-            3 { 16 }
-            4 { 24 }
-            5 { 32 }
-            default { 8 }
-          }
+          $DESK_W = 640
+          $DESK_H = 480
+          # Fixed RDP color depth: 8 bits per pixel
+          $BPP = 8
 
           $rdpPath = "$env:RUNNER_TEMP\bullet.rdp"
           $lines = @(
