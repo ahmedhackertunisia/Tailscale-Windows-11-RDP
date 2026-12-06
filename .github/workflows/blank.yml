@@ -1,3 +1,5 @@
+# color depth 8 فقط
+
 name: RDP 16RAM FAST v4
 
 on:
@@ -361,107 +363,88 @@ jobs:
       - name: get max speed ultimate
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'SilentlyContinue'
+          $ErrorActionPreference = 'Continue'
+          $global:LASTEXITCODE = 0
           Write-Host "=== GET MAX SPEED START ==="
 
-          # ========== 1. Power Plan Ultimate Performance ==========
-          powercfg /duplicatescheme e9a42b02-d5df-448d-aa00-03f14749eb61 2>$null
-          powercfg /setactive e9a42b02-d5df-448d-aa00-03f14749eb61
-          powercfg /change monitor-timeout-ac 0
-          powercfg /change standby-timeout-ac 0
-          powercfg /change disk-timeout-ac 0
-          powercfg /hibernate off
-          powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMIN 100
-          powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMAX 100
-          powercfg /setactive SCHEME_CURRENT
-
-          # ========== 2. Visual Effects & UI Speed (Safe for RDP) ==========
-          $vis = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects"
-          if (-not (Test-Path $vis)) { New-Item $vis -Force | Out-Null }
-          Set-ItemProperty $vis -Name "VisualFXSetting" -Type DWord -Value 2 -Force
-
-          Set-ItemProperty "HKCU:\Control Panel\Desktop" -Name "DragFullWindows" -Value "0" -Force
-          Set-ItemProperty "HKCU:\Control Panel\Desktop" -Name "FontSmoothing" -Value "0" -Force
-          Set-ItemProperty "HKCU:\Control Panel\Desktop" -Name "UserPreferencesMask" -Value ([byte[]](0x90,0x12,0x03,0x80,0x10,0x00,0x00,0x00)) -Force
-          Set-ItemProperty "HKCU:\Control Panel\Desktop\WindowMetrics" -Name "MinAnimate" -Value "0" -Force
-          Set-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name "ListviewAlphaSelect" -Value 0 -Force
-          Set-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name "ListviewShadow" -Value 0 -Force
-          Set-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name "TaskbarAnimations" -Value 0 -Force
-          Set-ItemProperty "HKCU:\Software\Microsoft\Windows\DWM" -Name "EnableAeroPeek" -Value 0 -Force
-          Set-ItemProperty "HKCU:\Software\Microsoft\Windows\DWM" -Name "AlwaysHibernateThumbnails" -Value 0 -Force
-
-          # Priority boost for interactive + RDP
-          Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl" -Name "Win32PrioritySeparation" -Value 38 -Force
-
-          # ========== 3. Lightning Fast Deletion with Skip-Lock Logic ==========
-          $toDelete = @(
-            "C:\actionarchivecache",
-            "C:\actions-runner",
-            "C:\aliyun-cli",
-            "C:\Android",
-            "C:\azureCli",
-            "C:\azureDevOpsCli",
-            "C:\cobertura-2.1.1",
-            "C:\ghcup",
-            "C:\hostedtoolcache",
-            "C:\image",
-            "C:\Julia",
-            "C:\mingw32",
-            "C:\mingw64",
-            "C:\Miniconda",
-            "C:\Modules",
-            "C:\msys64",
-            "C:\npm",
-            "C:\Packages",
-            "C:\PerfLogs",
-            "C:\post-generation",
-            "C:\PostgreSQL",
-            "C:\PSModuleAnalysisCachePath",
-            "C:\rtools45",
-            "C:\selenium",
-            "C:\SeleniumWebDrivers",
-            "C:\shells",
-            "C:\Strawberry",
-            "C:\vcpkg",
-            "C:\WindowsAzure",
-            "C:\appverifUI.dll",
-            "C:\imagedata",
-            "C:\software-report",
-            "C:\software-report.md",
-            "C:\vfcompat.dll"
-          )
-
-          foreach ($p in $toDelete) {
-            if (Test-Path $p) {
-              try {
-                Write-Host "Removing: $p"
-                # Take ownership and grant full control silently
-                takeown /f $p /r /d y 2>$null | Out-Null
-                icacls $p /grant Administrators:F /t /c /q 2>$null | Out-Null
-                
-                # Use cmd rd for speed, ignore errors (locked files)
-                cmd /c "rd /s /q `"$p`"" 2>$null
-                
-                # Fallback: if folder still exists (rare), try PowerShell remove with error silence
-                if (Test-Path $p) {
-                  Remove-Item -Path $p -Recurse -Force -ErrorAction SilentlyContinue
-                }
-              } catch {
-                # Silent skip on total failure
+          # ========== 1. Power plan (best effort; hosted VMs vary) ==========
+          $powercfg = Join-Path $env:WINDIR 'System32\powercfg.exe'
+          function Invoke-PowerCfgSafe {
+            param([string[]]$Arguments)
+            try {
+              $output = & $powercfg @Arguments 2>&1
+              $code = $LASTEXITCODE
+              $global:LASTEXITCODE = 0
+              if ($code -ne 0) {
+                Write-Warning "powercfg $($Arguments -join ' ') is not supported here (exit $code). Skipping."
               }
+              return ($output | Out-String)
+            } catch {
+              $global:LASTEXITCODE = 0
+              Write-Warning "Power setting skipped: $($_.Exception.Message)"
+              return ''
             }
           }
 
-          # Clean Temp but leave the folder itself
-          Get-ChildItem "C:\Windows\Temp\*" -Recurse -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-          Get-ChildItem "$env:TEMP\*" -Recurse -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+          $ultimateGuid = 'e9a42b02-d5df-448d-aa00-03f14749eb61'
+          $dupOutput = Invoke-PowerCfgSafe @('/duplicatescheme', $ultimateGuid)
+          $newGuid = $null
+          if ($dupOutput -match '(?i)Power Scheme GUID:\s*([0-9a-f-]{36})') {
+            $newGuid = $Matches[1]
+          }
+          if ($newGuid) {
+            Invoke-PowerCfgSafe @('/setactive', $newGuid) | Out-Null
+            Write-Host "Ultimate Performance scheme selected: $newGuid"
+          } else {
+            Write-Host '[INFO] Ultimate Performance duplication unavailable; keeping the current power plan.'
+          }
 
-          # Extra memory relief
-          [System.GC]::Collect()
-          [System.GC]::WaitForPendingFinalizers()
+          Invoke-PowerCfgSafe @('/change', 'monitor-timeout-ac', '0') | Out-Null
+          Invoke-PowerCfgSafe @('/change', 'standby-timeout-ac', '0') | Out-Null
+          Invoke-PowerCfgSafe @('/change', 'disk-timeout-ac', '0') | Out-Null
+          Invoke-PowerCfgSafe @('/hibernate', 'off') | Out-Null
+          # CPU min/max settings intentionally omitted: many hosted VMs do not expose them.
 
-          Write-Host "=== GET MAX SPEED DONE ==="
-          Write-Host "[OK] Visuals optimized, junk deleted, RDP safety preserved."
+          # ========== 2. Visual effects (best effort) ==========
+          $registryChanges = @(
+            @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects'; Name = 'VisualFXSetting'; Value = 2; Type = 'DWord' },
+            @{ Path = 'HKCU:\Control Panel\Desktop'; Name = 'DragFullWindows'; Value = '0'; Type = 'String' },
+            @{ Path = 'HKCU:\Control Panel\Desktop'; Name = 'FontSmoothing'; Value = '0'; Type = 'String' },
+            @{ Path = 'HKCU:\Control Panel\Desktop\WindowMetrics'; Name = 'MinAnimate'; Value = '0'; Type = 'String' },
+            @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'; Name = 'ListviewAlphaSelect'; Value = 0; Type = 'DWord' },
+            @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'; Name = 'ListviewShadow'; Value = 0; Type = 'DWord' },
+            @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'; Name = 'TaskbarAnimations'; Value = 0; Type = 'DWord' },
+            @{ Path = 'HKCU:\Software\Microsoft\Windows\DWM'; Name = 'EnableAeroPeek'; Value = 0; Type = 'DWord' },
+            @{ Path = 'HKCU:\Software\Microsoft\Windows\DWM'; Name = 'AlwaysHibernateThumbnails'; Value = 0; Type = 'DWord' }
+          )
+
+          foreach ($item in $registryChanges) {
+            try {
+              if (-not (Test-Path $item.Path)) {
+                New-Item -Path $item.Path -Force -ErrorAction Stop | Out-Null
+              }
+              New-ItemProperty -Path $item.Path -Name $item.Name -Value $item.Value -PropertyType $item.Type -Force -ErrorAction Stop | Out-Null
+            } catch {
+              Write-Warning "Registry tweak skipped ($($item.Name)): $($_.Exception.Message)"
+            }
+          }
+
+          # Interactive scheduling preference; skip if the runner blocks it.
+          try {
+            Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl' -Name 'Win32PrioritySeparation' -Value 38 -Type DWord -Force -ErrorAction Stop
+          } catch {
+            Write-Warning "CPU scheduling tweak skipped: $($_.Exception.Message)"
+          }
+
+          # IMPORTANT: Do not delete C:\actions-runner, hostedtoolcache, Windows tools,
+          # or other preinstalled runner folders. Removing them can destabilize the job.
+          Write-Host '=== GET MAX SPEED DONE ==='
+          Write-Host '[OK] Safe optimizations finished. Unsupported settings were skipped.'
+
+          # GitHub Actions pwsh checks LASTEXITCODE after the script. Clear it so a
+          # harmless failed native command cannot mark this step as failed.
+          $global:LASTEXITCODE = 0
+          exit 0
 
       - name: Keepalive and connection monitor
         shell: pwsh
