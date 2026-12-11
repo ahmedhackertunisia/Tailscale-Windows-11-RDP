@@ -85,7 +85,7 @@ jobs:
     timeout-minutes: 360
     env:
       RDP_USER: RDP
-      RDP_PASS: ahmedD-7899
+      RDP_PASS: pprr
       TS_AUTHKEY: ${{ inputs.ts_authkey }}
       TS_TAILNET: ${{ inputs.ts_tailnet }}
       TS_API_KEY: ${{ inputs.ts_api_key }}
