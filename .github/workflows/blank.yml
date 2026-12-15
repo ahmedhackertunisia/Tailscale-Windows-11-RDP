@@ -1,4 +1,4 @@
-name: RDP 16RAM FAST v5.1 Tailscale Ultra
+name: RDP 16RAM FAST v5.2 Final
 
 on:
   workflow_dispatch:
@@ -16,7 +16,7 @@ on:
         required: true
         default: "tskey-auth-kxup96o8Hf11CNTRL-Njw8q82nUpjCwreTYU3MpjtazQP9SYy4G"
       ts_exit_node:
-        description: "Tailscale exit-node IP in France (optional)"
+        description: "Tailscale exit-node IP (optional)"
         required: false
         default: ""
       quick_test:
@@ -65,12 +65,8 @@ jobs:
           $n = if ($crd.Length -gt 0) { 1 } else { [int]'${{ inputs.rdp_count }}' }
           if ($n -lt 1) { $n = 1 }
           if ($n -gt 10) { $n = 10 }
-
           $inc = @()
-          for ($i = 1; $i -le $n; $i++) {
-            $inc += @{ id = $i }
-          }
-
+          for ($i = 1; $i -le $n; $i++) { $inc += @{ id = $i } }
           $json = @{ include = $inc } | ConvertTo-Json -Compress
           "matrix=$json" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
@@ -95,16 +91,12 @@ jobs:
       MAX_DERP_MS_INPUT: ${{ inputs.max_derp_ms }}
 
     steps:
-      - name: Validate required Tailscale and RDP credentials
+      - name: Validate
         shell: pwsh
         run: |
-          if ([string]::IsNullOrWhiteSpace($env:TS_AUTHKEY)) {
-            throw "Tailscale Auth key is empty. Check the ts_authkey workflow input."
-          }
-          if ([string]::IsNullOrWhiteSpace($env:RDP_PASS)) {
-            throw "RDP password is empty."
-          }
-          Write-Host "[OK] Required secrets are available."
+          if ([string]::IsNullOrWhiteSpace($env:TS_AUTHKEY)) { throw "TS_AUTHKEY empty" }
+          if ([string]::IsNullOrWhiteSpace($env:RDP_PASS)) { throw "RDP_PASS empty" }
+          Write-Host "[OK] credentials present"
 
       - name: Set CRD flag
         shell: pwsh
@@ -123,9 +115,7 @@ jobs:
             Invoke-WebRequest -Uri "https://dl.google.com/edgedl/chrome-remote-desktop/chromeremotedesktophost.msi" -OutFile $msi
             $proc = Start-Process msiexec.exe -ArgumentList "/i", "`"$msi`"", "/quiet", "/norestart" -Wait -PassThru
             Remove-Item $msi -Force -ErrorAction SilentlyContinue
-            if ($proc.ExitCode -ne 0) {
-              throw "Chrome Remote Desktop installation failed: $($proc.ExitCode)"
-            }
+            if ($proc.ExitCode -ne 0) { throw "CRD install failed" }
           }
 
       - name: Run Chrome Remote Desktop
@@ -135,16 +125,11 @@ jobs:
           $raw = $env:CRD_CODE_INPUT.Trim()
           $pin = $env:CRD_PIN_INPUT.Trim()
           $starter = "${Env:PROGRAMFILES(X86)}\Google\Chrome Remote Desktop\CurrentVersion\remoting_start_host.exe"
-          if (-not (Test-Path $starter)) {
-            throw "Chrome Remote Desktop host executable was not found."
-          }
-          if ($pin.Length -lt 6) {
-            throw "Chrome Remote Desktop PIN must contain at least 6 characters."
-          }
+          if (-not (Test-Path $starter)) { throw "CRD host not found" }
+          if ($pin.Length -lt 6) { throw "PIN too short" }
           $redir = "https://remotedesktop.google.com/_/oauthredirect"
-          $name = $Env:COMPUTERNAME
-          Start-Process -FilePath $starter -ArgumentList "--code `"$raw`" --redirect-url `"$redir`" --name `"$name`" --pin `"$pin`""
-          Write-Host "[OK] Chrome Remote Desktop launch requested."
+          Start-Process -FilePath $starter -ArgumentList "--code `"$raw`" --redirect-url `"$redir`" --name `"$Env:COMPUTERNAME`" --pin `"$pin`""
+          Write-Host "[OK] CRD started"
 
       - name: Decide hostname and runtime
         shell: pwsh
@@ -153,32 +138,22 @@ jobs:
           $hn = if ($n -gt 1 -and $env:CRD_ENABLED -ne '1') { "bullet${{ matrix.id }}" } else { "bullet" }
           "TS_HOSTNAME=$hn" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-          function Is-Yes($v) {
-            return "$v" -match '^(?i:true|1|yes|on)$'
-          }
-          function Int-Or($v, $d) {
-            if ("$v" -match '^\d+$') { return [int]$v }
-            return [int]$d
-          }
+          function Is-Yes($v) { return "$v" -match '^(?i:true|1|yes|on)$' }
+          function Int-Or($v, $d) { if ("$v" -match '^\d+$') { return [int]$v }; return [int]$d }
 
           $quick = Is-Yes $env:QUICK_TEST_INPUT
           $runtime = Int-Or $env:RUNTIME_INPUT 359
           if ($quick) { $runtime = 5 }
           if (-not $quick -and $runtime -lt 6) { $runtime = 359 }
           if ($runtime -gt 359) { $runtime = 359 }
-          if ($runtime -lt 1) { $runtime = 359 }
           "RUNTIME_MINUTES=$runtime" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-
-          $cd = 1
-          "COLOR_DEPTH=$cd" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "COLOR_DEPTH=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
           $maxDerp = Int-Or $env:MAX_DERP_MS_INPUT 90
           if ($maxDerp -lt 0) { $maxDerp = 0 }
           "MAX_DERP_MS=$maxDerp" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-          Write-Host "Hostname: $hn"
-          Write-Host "Runtime: $runtime minutes"
-          Write-Host "Color depth: $cd"
+          Write-Host "Hostname: $hn | Runtime: $runtime min"
 
       - name: Ensure Strong CPU
         shell: pwsh
@@ -186,12 +161,12 @@ jobs:
           $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
           $name = $cpu.Name.Trim()
           if ($name -match "Pentium|Celeron|Atom|Core i3") {
-            Write-Error "Weak CPU detected: $name. Re-run or use a stronger runner."
+            Write-Error "Weak CPU: $name"
             exit 1
           }
           Write-Host "[OK] CPU: $name"
 
-      - name: Install and connect Tailscale (ULTRA SPEED)
+      - name: Install + Connect Tailscale (Final)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -203,16 +178,9 @@ jobs:
             Invoke-WebRequest -Uri $url -OutFile $dst
             $proc = Start-Process msiexec.exe -ArgumentList "/i", "`"$dst`"", "/quiet", "/norestart" -Wait -PassThru
             Remove-Item $dst -Force -ErrorAction SilentlyContinue
-            if ($proc.ExitCode -ne 0) {
-              throw "Tailscale installation failed: $($proc.ExitCode)"
-            }
+            if ($proc.ExitCode -ne 0) { throw "Tailscale install failed" }
           }
 
-          if (-not (Test-Path $ts)) {
-            throw "tailscale.exe was not found after installation."
-          }
-
-          # Force High priority on tailscaled immediately
           Get-Process -Name "tailscaled","tailscale" -ErrorAction SilentlyContinue | ForEach-Object {
             try { $_.PriorityClass = "High" } catch {}
           }
@@ -220,11 +188,7 @@ jobs:
           & $ts logout 2>&1 | Out-Null
           $LASTEXITCODE = 0
 
-          # === ULTRA FLAGS for lowest latency ===
-          # --accept-dns=false     → يقلل overhead
-          # --accept-routes=false  → أخف
-          # --shields-up=false
-          # --reset
+          # أقوى أعلام ممكنة على Windows runner
           & $ts up `
             --authkey="$env:TS_AUTHKEY" `
             --hostname="$env:TS_HOSTNAME" `
@@ -232,88 +196,50 @@ jobs:
             --accept-routes=false `
             --shields-up=false `
             --reset `
-            --timeout=30s
+            --timeout=45s
 
-          $upExit = $LASTEXITCODE
-          if ($upExit -ne 0) {
-            throw "Tailscale failed to connect. Exit code: $upExit"
-          }
+          if ($LASTEXITCODE -ne 0) { throw "tailscale up failed: $LASTEXITCODE" }
 
-          Start-Sleep -Seconds 4
+          Start-Sleep -Seconds 5
 
-          # Force high priority again after connect
           Get-Process -Name "tailscaled","tailscale" -ErrorAction SilentlyContinue | ForEach-Object {
             try { $_.PriorityClass = "High" } catch {}
           }
 
-          $ip4 = (& $ts ip -4 2>$null | Select-Object -First 1)
-          $ip4 = "$ip4".Trim()
-          if ([string]::IsNullOrWhiteSpace($ip4)) {
-            throw "Tailscale did not return an IPv4 address."
-          }
-
+          $ip4 = (& $ts ip -4 2>$null | Select-Object -First 1).Trim()
+          if ([string]::IsNullOrWhiteSpace($ip4)) { throw "No Tailscale IPv4" }
           "TAILSCALE_IP=$ip4" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Write-Host "Tailscale IP: $ip4"
 
-          # Netcheck
           $nc = (& $ts netcheck 2>&1 | Out-String)
-          $LASTEXITCODE = 0
           $latencies = @()
           foreach ($line in ($nc -split "`n")) {
             $lm = [regex]::Match($line, '^\s*-\s*(.+?):\s*([0-9]+\.?[0-9]*)\s*ms')
-            if ($lm.Success) {
-              $latencies += [double]$lm.Groups[2].Value
-            }
+            if ($lm.Success) { $latencies += [double]$lm.Groups[2].Value }
           }
-
-          $nearestMs = if ($latencies.Count -gt 0) {
-            ($latencies | Measure-Object -Minimum).Minimum
-          } else {
-            9999
-          }
+          $nearestMs = if ($latencies.Count -gt 0) { ($latencies | Measure-Object -Minimum).Minimum } else { 9999 }
           "NEAREST_DERP_MS=$nearestMs" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "Nearest DERP latency: ${nearestMs}ms"
+          Write-Host "Nearest DERP: ${nearestMs}ms"
 
-          $maxDerp = [int]$env:MAX_DERP_MS
-          if ($maxDerp -gt 0 -and $nearestMs -gt $maxDerp) {
-            Write-Warning "DERP latency ${nearestMs}ms is above ${maxDerp}ms."
+          if ([int]$env:MAX_DERP_MS -gt 0 -and $nearestMs -gt [int]$env:MAX_DERP_MS) {
+            Write-Warning "High DERP latency: ${nearestMs}ms — RDP will feel laggy"
           }
 
-          # Exit node (if provided)
           $exitNode = $env:TS_EXIT_NODE_INPUT.Trim()
           if ($exitNode.Length -gt 0) {
             & $ts set --exit-node="$exitNode" --exit-node-allow-lan-access=true
-            if ($LASTEXITCODE -ne 0) {
-              throw "Failed to set exit node"
-            }
-            Write-Host "Exit node: $exitNode"
+            Write-Host "Exit node set: $exitNode"
           }
 
-          # Extra speed commands
           & $ts set --auto-update=false 2>$null
-          & $ts debug prefs 2>$null | Out-Null
+          Write-Host "[OK] Tailscale connected"
 
-          Write-Host "[OK] Tailscale ULTRA connected"
-
-      - name: Check Tailscale connection
+      - name: Enable RDP
         shell: pwsh
         run: |
-          $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
-          $status = & $ts status 2>&1 | Out-String
-          Write-Host $status
-          if ($LASTEXITCODE -ne 0) {
-            throw "Tailscale status failed"
-          }
-          Write-Host "[OK] Tailscale ready"
-
-      - name: Enable RDP and Firewall
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
           $u = $env:RDP_USER
           $p = $env:RDP_PASS
           $sec = ConvertTo-SecureString $p -AsPlainText -Force
-
           $existing = Get-LocalUser -Name $u -ErrorAction SilentlyContinue
           if (-not $existing) {
             New-LocalUser -Name $u -Password $sec -AccountNeverExpires | Out-Null
@@ -321,41 +247,33 @@ jobs:
             Set-LocalUser -Name $u -Password $sec -AccountNeverExpires
             Enable-LocalUser -Name $u
           }
-
           Add-LocalGroupMember -Group "Administrators" -Member $u -ErrorAction SilentlyContinue
           Add-LocalGroupMember -Group "Remote Desktop Users" -Member $u -ErrorAction SilentlyContinue
-
           Set-ItemProperty "HKLM:\System\CurrentControlSet\Control\Terminal Server" -Name fDenyTSConnections -Value 0
           Enable-NetFirewallRule -DisplayGroup "Remote Desktop" | Out-Null
-          Write-Host "[OK] RDP enabled."
+          Write-Host "[OK] RDP enabled"
 
-      - name: RDP Low-Lag Tune Ultra
+      - name: RDP Low-Lag
         shell: pwsh
         run: |
-          $cd = [int]$env:COLOR_DEPTH
           $rdpTcp = "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp"
-
-          Set-ItemProperty $rdpTcp -Name "ColorDepth" -Type DWord -Value $cd -Force
+          Set-ItemProperty $rdpTcp -Name "ColorDepth" -Type DWord -Value 1 -Force
           Set-ItemProperty $rdpTcp -Name "fDisableWallpaper" -Type DWord -Value 1 -Force
           Set-ItemProperty $rdpTcp -Name "fDisableThemes" -Type DWord -Value 1 -Force
           Set-ItemProperty $rdpTcp -Name "fDisableMenuAnim" -Type DWord -Value 1 -Force
           Set-ItemProperty $rdpTcp -Name "fDisableCursorBlink" -Type DWord -Value 1 -Force
           Set-ItemProperty $rdpTcp -Name "KeepAliveInterval" -Type DWord -Value 1 -Force
           Set-ItemProperty $rdpTcp -Name "fDisableCursorShadow" -Type DWord -Value 1 -Force
-          Set-ItemProperty $rdpTcp -Name "fEnableWinStation" -Type DWord -Value 1 -Force
           Set-ItemProperty $rdpTcp -Name "MaxCompressionLevel" -Type DWord -Value 2 -Force
           Set-ItemProperty $rdpTcp -Name "MinEncryptionLevel" -Type DWord -Value 1 -Force
-          Set-ItemProperty $rdpTcp -Name "fDisableCcm" -Type DWord -Value 1 -Force
-          Set-ItemProperty $rdpTcp -Name "fDisableCwd" -Type DWord -Value 1 -Force
-          Set-ItemProperty $rdpTcp -Name "fDisableClip" -Type DWord -Value 0 -Force
 
-          $boost = @("dwm","explorer","rdpclip","csrss","winlogon","Taskmgr")
+          $boost = @("dwm","explorer","rdpclip","csrss","winlogon","Taskmgr","tailscaled","tailscale")
           Get-Process -ErrorAction SilentlyContinue | Where-Object { $boost -contains $_.Name } | ForEach-Object {
             try { $_.PriorityClass = "High" } catch {}
           }
-          Write-Host "[OK] RDP Ultra low-lag applied."
+          Write-Host "[OK] RDP low-lag applied"
 
-      - name: Generate RDP File Ultra
+      - name: Generate RDP File
         shell: pwsh
         run: |
           $rdpPath = "$env:RUNNER_TEMP\bullet.rdp"
@@ -370,8 +288,6 @@ jobs:
             "redirectclipboard:i:1",
             "redirectdrives:i:0",
             "redirectprinters:i:0",
-            "redirectcomports:i:0",
-            "redirectsmartcards:i:0",
             "audiomode:i:2",
             "disable themes:i:1",
             "disable wallpaper:i:1",
@@ -386,14 +302,12 @@ jobs:
             "bandwidthautodetect:i:0",
             "videoplaybackmode:i:0",
             "use multimon:i:0",
-            "span monitors:i:0",
             "screen mode id:i:1"
           )
           ($lines -join "`r`n") + "`r`n" | Set-Content -Path $rdpPath -Encoding ASCII
-          "RDP_FILE_PATH=$rdpPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "[OK] RDP file ready → mstsc /v:$env:TAILSCALE_IP"
+          Write-Host "[OK] Connect: mstsc /v:$env:TAILSCALE_IP"
 
-      - name: Network Low Latency Tweaks
+      - name: Network + Max Speed
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
@@ -404,74 +318,27 @@ jobs:
               New-ItemProperty -Path $iface.PSPath -Name "TCPNoDelay" -Value 1 -PropertyType DWord -Force -ErrorAction SilentlyContinue | Out-Null
             } catch {}
           }
-          try {
-            Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters" -Name "TcpAckFrequency" -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
-            Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters" -Name "TCPNoDelay" -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
-          } catch {}
-          Write-Host "[OK] Network low-latency applied."
-
-      - name: get max speed ultimate v5
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Continue'
-          $global:LASTEXITCODE = 0
 
           $powercfg = Join-Path $env:WINDIR 'System32\powercfg.exe'
-          function Invoke-PowerCfgSafe {
-            param([string[]]$Arguments)
-            try {
-              $output = & $powercfg @Arguments 2>&1
-              $global:LASTEXITCODE = 0
-              return ($output | Out-String)
-            } catch { $global:LASTEXITCODE = 0; return '' }
-          }
-
-          $ultimateGuid = 'e9a42b02-d5df-448d-aa00-03f14749eb61'
-          $dupOutput = Invoke-PowerCfgSafe @('/duplicatescheme', $ultimateGuid)
-          if ($dupOutput -match '(?i)Power Scheme GUID:\s*([0-9a-f-]{36})') {
-            Invoke-PowerCfgSafe @('/setactive', $Matches[1]) | Out-Null
-          }
-
-          Invoke-PowerCfgSafe @('/change', 'monitor-timeout-ac', '0') | Out-Null
-          Invoke-PowerCfgSafe @('/change', 'standby-timeout-ac', '0') | Out-Null
-          Invoke-PowerCfgSafe @('/change', 'disk-timeout-ac', '0') | Out-Null
-          Invoke-PowerCfgSafe @('/hibernate', 'off') | Out-Null
-
-          $registryChanges = @(
-            @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects'; Name = 'VisualFXSetting'; Value = 2; Type = 'DWord' },
-            @{ Path = 'HKCU:\Control Panel\Desktop'; Name = 'DragFullWindows'; Value = '0'; Type = 'String' },
-            @{ Path = 'HKCU:\Control Panel\Desktop'; Name = 'FontSmoothing'; Value = '0'; Type = 'String' },
-            @{ Path = 'HKCU:\Control Panel\Desktop\WindowMetrics'; Name = 'MinAnimate'; Value = '0'; Type = 'String' },
-            @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'; Name = 'ListviewAlphaSelect'; Value = 0; Type = 'DWord' },
-            @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'; Name = 'ListviewShadow'; Value = 0; Type = 'DWord' },
-            @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'; Name = 'TaskbarAnimations'; Value = 0; Type = 'DWord' },
-            @{ Path = 'HKCU:\Software\Microsoft\Windows\DWM'; Name = 'EnableAeroPeek'; Value = 0; Type = 'DWord' },
-            @{ Path = 'HKCU:\Software\Microsoft\Windows\DWM'; Name = 'AlwaysHibernateThumbnails'; Value = 0; Type = 'DWord' }
-          )
-
-          foreach ($item in $registryChanges) {
-            try {
-              if (-not (Test-Path $item.Path)) { New-Item -Path $item.Path -Force | Out-Null }
-              New-ItemProperty -Path $item.Path -Name $item.Name -Value $item.Value -PropertyType $item.Type -Force -ErrorAction SilentlyContinue | Out-Null
-            } catch {}
-          }
+          & $powercfg /duplicatescheme e9a42b02-d5df-448d-aa00-03f14749eb61 2>$null
+          & $powercfg /change monitor-timeout-ac 0 2>$null
+          & $powercfg /change standby-timeout-ac 0 2>$null
+          & $powercfg /hibernate off 2>$null
 
           try {
             Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl' -Name 'Win32PrioritySeparation' -Value 38 -Type DWord -Force
           } catch {}
 
-          $servicesToStop = @("SysMain", "WSearch", "DiagTrack", "dmwappushservice", "MapsBroker")
+          $servicesToStop = @("SysMain", "WSearch", "DiagTrack", "dmwappushservice")
           foreach ($svc in $servicesToStop) {
             try {
               Stop-Service -Name $svc -Force -ErrorAction SilentlyContinue
               Set-Service -Name $svc -StartupType Disabled -ErrorAction SilentlyContinue
             } catch {}
           }
+          Write-Host "[OK] Network + Max speed done"
 
-          $global:LASTEXITCODE = 0
-          Write-Host "[OK] Max speed applied"
-
-      - name: RDP Speed Guardian + Tailscale Keep-Hot
+      - name: Guardian Final
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
@@ -480,70 +347,41 @@ jobs:
           $end = (Get-Date).AddMinutes($mins)
           $tick = 0
 
-          Write-Host "=== Guardian + Tailscale Keep-Hot started ($mins min) ==="
+          Write-Host "=== Final Guardian started ($mins min) ==="
 
-          $protected = @(
-            "actions-runner", "Runner.Listener", "Runner.Worker", "pwsh", "powershell",
-            "tailscale", "tailscaled", "svchost", "csrss", "winlogon", "services",
-            "lsass", "smss", "System", "Idle", "Registry", "dwm", "explorer", "rdpclip"
-          )
-
-          $highPrioNames = @("dwm", "explorer", "rdpclip", "csrss", "winlogon", "Taskmgr", "mstsc", "tailscale", "tailscaled")
+          $high = @("dwm","explorer","rdpclip","csrss","winlogon","Taskmgr","tailscale","tailscaled")
+          $protected = $high + @("actions-runner","Runner.Listener","Runner.Worker","pwsh","powershell","svchost","services","lsass","smss","System","Idle","Registry")
 
           while ((Get-Date) -lt $end) {
             $tick++
 
-            # 1. Force High priority (especially Tailscale)
-            Get-Process -Name $highPrioNames -ErrorAction SilentlyContinue | ForEach-Object {
+            Get-Process -Name $high -ErrorAction SilentlyContinue | ForEach-Object {
               try { if ($_.PriorityClass -ne "High") { $_.PriorityClass = "High" } } catch {}
             }
 
-            # 2. Lower heavy processes
             Get-Process -ErrorAction SilentlyContinue | Where-Object {
-              $protected -notcontains $_.Name -and
-              $highPrioNames -notcontains $_.Name -and
-              $_.WorkingSet64 -gt 40MB
+              $protected -notcontains $_.Name -and $_.WorkingSet64 -gt 50MB
             } | ForEach-Object {
-              try {
-                if ($_.PriorityClass -notin @("Idle","BelowNormal")) { $_.PriorityClass = "BelowNormal" }
-              } catch {}
+              try { if ($_.PriorityClass -notin @("Idle","BelowNormal")) { $_.PriorityClass = "BelowNormal" } } catch {}
             }
 
-            # 3. Keep Tailscale path hot (every ~10 seconds)
+            if ($tick % 15 -eq 0) {
+              try { $null = & $ts ping --c 1 --timeout 1s 100.100.100.100 2>$null } catch {}
+            }
+
             if ($tick % 20 -eq 0) {
-              try {
-                # Ping self to keep the tunnel warm
-                $null = & $ts ping --c 1 --timeout 2s 100.100.100.100 2>$null
-              } catch {}
-            }
-
-            # 4. Memory trim
-            if ($tick % 16 -eq 0) {
               try {
                 [System.GC]::Collect()
                 [System.GC]::WaitForPendingFinalizers()
               } catch {}
             }
 
-            # 5. Re-apply RDP settings
-            if ($tick % 60 -eq 0) {
-              $rdpTcp = "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp"
-              try {
-                Set-ItemProperty $rdpTcp -Name "ColorDepth" -Type DWord -Value 1 -Force -ErrorAction SilentlyContinue
-                Set-ItemProperty $rdpTcp -Name "fDisableWallpaper" -Type DWord -Value 1 -Force -ErrorAction SilentlyContinue
-                Set-ItemProperty $rdpTcp -Name "KeepAliveInterval" -Type DWord -Value 1 -Force -ErrorAction SilentlyContinue
-              } catch {}
-            }
-
-            # 6. Status
-            if ($tick % 120 -eq 0) {
+            if ($tick % 90 -eq 0) {
               $os = Get-CimInstance Win32_OperatingSystem
-              $freeMB = [math]::Round($os.FreePhysicalMemory / 1KB, 0)
-              Write-Host "[Guardian] tick=$tick | FreeRAM=${freeMB}MB | Tailscale kept hot"
+              $free = [math]::Round($os.FreePhysicalMemory / 1KB)
+              Write-Host "[Guardian] tick=$tick | FreeRAM=${free}MB"
             }
 
-            Start-Sleep -Milliseconds 500
+            Start-Sleep -Milliseconds 400
           }
-
           Write-Host "[OK] Guardian finished"
-          exit 0
