@@ -1,4 +1,4 @@
-name: RDP 16RAM FAST v5.2 Final
+name: RDP 16RAM FAST v5.3 Last
 
 on:
   workflow_dispatch:
@@ -166,7 +166,7 @@ jobs:
           }
           Write-Host "[OK] CPU: $name"
 
-      - name: Install + Connect Tailscale (Final)
+      - name: Install + Connect Tailscale
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -188,7 +188,6 @@ jobs:
           & $ts logout 2>&1 | Out-Null
           $LASTEXITCODE = 0
 
-          # أقوى أعلام ممكنة على Windows runner
           & $ts up `
             --authkey="$env:TS_AUTHKEY" `
             --hostname="$env:TS_HOSTNAME" `
@@ -222,7 +221,7 @@ jobs:
           Write-Host "Nearest DERP: ${nearestMs}ms"
 
           if ([int]$env:MAX_DERP_MS -gt 0 -and $nearestMs -gt [int]$env:MAX_DERP_MS) {
-            Write-Warning "High DERP latency: ${nearestMs}ms — RDP will feel laggy"
+            Write-Warning "High DERP latency: ${nearestMs}ms"
           }
 
           $exitNode = $env:TS_EXIT_NODE_INPUT.Trim()
@@ -253,25 +252,29 @@ jobs:
           Enable-NetFirewallRule -DisplayGroup "Remote Desktop" | Out-Null
           Write-Host "[OK] RDP enabled"
 
-      - name: RDP Low-Lag
+      - name: RDP Low-Lag + Screen
         shell: pwsh
         run: |
           $rdpTcp = "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp"
+
+          # أقل إعدادات شاشة وألوان
           Set-ItemProperty $rdpTcp -Name "ColorDepth" -Type DWord -Value 1 -Force
           Set-ItemProperty $rdpTcp -Name "fDisableWallpaper" -Type DWord -Value 1 -Force
           Set-ItemProperty $rdpTcp -Name "fDisableThemes" -Type DWord -Value 1 -Force
           Set-ItemProperty $rdpTcp -Name "fDisableMenuAnim" -Type DWord -Value 1 -Force
           Set-ItemProperty $rdpTcp -Name "fDisableCursorBlink" -Type DWord -Value 1 -Force
-          Set-ItemProperty $rdpTcp -Name "KeepAliveInterval" -Type DWord -Value 1 -Force
           Set-ItemProperty $rdpTcp -Name "fDisableCursorShadow" -Type DWord -Value 1 -Force
+          Set-ItemProperty $rdpTcp -Name "KeepAliveInterval" -Type DWord -Value 1 -Force
           Set-ItemProperty $rdpTcp -Name "MaxCompressionLevel" -Type DWord -Value 2 -Force
           Set-ItemProperty $rdpTcp -Name "MinEncryptionLevel" -Type DWord -Value 1 -Force
+          Set-ItemProperty $rdpTcp -Name "fDisableCcm" -Type DWord -Value 1 -Force
+          Set-ItemProperty $rdpTcp -Name "fDisableCwd" -Type DWord -Value 1 -Force
 
           $boost = @("dwm","explorer","rdpclip","csrss","winlogon","Taskmgr","tailscaled","tailscale")
           Get-Process -ErrorAction SilentlyContinue | Where-Object { $boost -contains $_.Name } | ForEach-Object {
             try { $_.PriorityClass = "High" } catch {}
           }
-          Write-Host "[OK] RDP low-lag applied"
+          Write-Host "[OK] RDP + Screen minimal"
 
       - name: Generate RDP File
         shell: pwsh
@@ -288,6 +291,8 @@ jobs:
             "redirectclipboard:i:1",
             "redirectdrives:i:0",
             "redirectprinters:i:0",
+            "redirectcomports:i:0",
+            "redirectsmartcards:i:0",
             "audiomode:i:2",
             "disable themes:i:1",
             "disable wallpaper:i:1",
@@ -302,15 +307,18 @@ jobs:
             "bandwidthautodetect:i:0",
             "videoplaybackmode:i:0",
             "use multimon:i:0",
+            "span monitors:i:0",
             "screen mode id:i:1"
           )
           ($lines -join "`r`n") + "`r`n" | Set-Content -Path $rdpPath -Encoding ASCII
-          Write-Host "[OK] Connect: mstsc /v:$env:TAILSCALE_IP"
+          Write-Host "[OK] Connect → mstsc /v:$env:TAILSCALE_IP"
 
-      - name: Network + Max Speed
+      - name: Kill Services + Network + Max Speed
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
+
+          # TCP low latency
           $tcpInterfaces = Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces" -ErrorAction SilentlyContinue
           foreach ($iface in $tcpInterfaces) {
             try {
@@ -319,6 +327,7 @@ jobs:
             } catch {}
           }
 
+          # Power
           $powercfg = Join-Path $env:WINDIR 'System32\powercfg.exe'
           & $powercfg /duplicatescheme e9a42b02-d5df-448d-aa00-03f14749eb61 2>$null
           & $powercfg /change monitor-timeout-ac 0 2>$null
@@ -329,16 +338,43 @@ jobs:
             Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl' -Name 'Win32PrioritySeparation' -Value 38 -Type DWord -Force
           } catch {}
 
-          $servicesToStop = @("SysMain", "WSearch", "DiagTrack", "dmwappushservice")
+          # قتل خدمات أكثر (آمن على runner مؤقت)
+          $servicesToStop = @(
+            "SysMain", "WSearch", "DiagTrack", "dmwappushservice",
+            "Spooler", "Themes", "Audiosrv", "AudioEndpointBuilder",
+            "MapsBroker", "TabletInputService", "WbioSrvc",
+            "PrintNotify", "Fax", "RemoteRegistry"
+          )
           foreach ($svc in $servicesToStop) {
             try {
               Stop-Service -Name $svc -Force -ErrorAction SilentlyContinue
               Set-Service -Name $svc -StartupType Disabled -ErrorAction SilentlyContinue
+              Write-Host "Stopped: $svc"
             } catch {}
           }
-          Write-Host "[OK] Network + Max speed done"
 
-      - name: Guardian Final
+          # Visual kill
+          $reg = @(
+            @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects'; Name = 'VisualFXSetting'; Value = 2 },
+            @{ Path = 'HKCU:\Control Panel\Desktop'; Name = 'DragFullWindows'; Value = '0' },
+            @{ Path = 'HKCU:\Control Panel\Desktop'; Name = 'FontSmoothing'; Value = '0' },
+            @{ Path = 'HKCU:\Control Panel\Desktop\WindowMetrics'; Name = 'MinAnimate'; Value = '0' },
+            @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'; Name = 'ListviewAlphaSelect'; Value = 0 },
+            @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'; Name = 'ListviewShadow'; Value = 0 },
+            @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'; Name = 'TaskbarAnimations'; Value = 0 },
+            @{ Path = 'HKCU:\Software\Microsoft\Windows\DWM'; Name = 'EnableAeroPeek'; Value = 0 },
+            @{ Path = 'HKCU:\Software\Microsoft\Windows\DWM'; Name = 'AlwaysHibernateThumbnails'; Value = 0 }
+          )
+          foreach ($item in $reg) {
+            try {
+              if (-not (Test-Path $item.Path)) { New-Item -Path $item.Path -Force | Out-Null }
+              New-ItemProperty -Path $item.Path -Name $item.Name -Value $item.Value -PropertyType DWord -Force -ErrorAction SilentlyContinue | Out-Null
+            } catch {}
+          }
+
+          Write-Host "[OK] Services + Network + Max speed done"
+
+      - name: Guardian Last
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
@@ -347,7 +383,7 @@ jobs:
           $end = (Get-Date).AddMinutes($mins)
           $tick = 0
 
-          Write-Host "=== Final Guardian started ($mins min) ==="
+          Write-Host "=== Last Guardian started ($mins min) ==="
 
           $high = @("dwm","explorer","rdpclip","csrss","winlogon","Taskmgr","tailscale","tailscaled")
           $protected = $high + @("actions-runner","Runner.Listener","Runner.Worker","pwsh","powershell","svchost","services","lsass","smss","System","Idle","Registry")
@@ -355,21 +391,25 @@ jobs:
           while ((Get-Date) -lt $end) {
             $tick++
 
+            # أولوية عالية إجبارية
             Get-Process -Name $high -ErrorAction SilentlyContinue | ForEach-Object {
               try { if ($_.PriorityClass -ne "High") { $_.PriorityClass = "High" } } catch {}
             }
 
+            # خفض الباقي
             Get-Process -ErrorAction SilentlyContinue | Where-Object {
-              $protected -notcontains $_.Name -and $_.WorkingSet64 -gt 50MB
+              $protected -notcontains $_.Name -and $_.WorkingSet64 -gt 45MB
             } | ForEach-Object {
               try { if ($_.PriorityClass -notin @("Idle","BelowNormal")) { $_.PriorityClass = "BelowNormal" } } catch {}
             }
 
-            if ($tick % 15 -eq 0) {
+            # Keep Tailscale hot
+            if ($tick % 12 -eq 0) {
               try { $null = & $ts ping --c 1 --timeout 1s 100.100.100.100 2>$null } catch {}
             }
 
-            if ($tick % 20 -eq 0) {
+            # Memory
+            if ($tick % 18 -eq 0) {
               try {
                 [System.GC]::Collect()
                 [System.GC]::WaitForPendingFinalizers()
@@ -382,6 +422,6 @@ jobs:
               Write-Host "[Guardian] tick=$tick | FreeRAM=${free}MB"
             }
 
-            Start-Sleep -Milliseconds 400
+            Start-Sleep -Milliseconds 350
           }
           Write-Host "[OK] Guardian finished"
