@@ -374,7 +374,7 @@ jobs:
 
           Write-Host "[OK] Services + Network + Max speed done"
 
-      - name: Guardian Last
+      - name: Guardian Last — speed/latency refresh every 5s
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
@@ -383,7 +383,7 @@ jobs:
           $end = (Get-Date).AddMinutes($mins)
           $tick = 0
 
-          Write-Host "=== Last Guardian started ($mins min) ==="
+          Write-Host "=== Guardian started ($mins min, 5s loop) ==="
 
           $high = @("dwm","explorer","rdpclip","csrss","winlogon","Taskmgr","tailscale","tailscaled")
           $protected = $high + @("actions-runner","Runner.Listener","Runner.Worker","pwsh","powershell","svchost","services","lsass","smss","System","Idle","Registry")
@@ -391,37 +391,57 @@ jobs:
           while ((Get-Date) -lt $end) {
             $tick++
 
-            # أولوية عالية إجبارية
+            # --- Priority enforcement ---
             Get-Process -Name $high -ErrorAction SilentlyContinue | ForEach-Object {
               try { if ($_.PriorityClass -ne "High") { $_.PriorityClass = "High" } } catch {}
             }
 
-            # خفض الباقي
             Get-Process -ErrorAction SilentlyContinue | Where-Object {
               $protected -notcontains $_.Name -and $_.WorkingSet64 -gt 45MB
             } | ForEach-Object {
               try { if ($_.PriorityClass -notin @("Idle","BelowNormal")) { $_.PriorityClass = "BelowNormal" } } catch {}
             }
 
-            # Keep Tailscale hot
-            if ($tick % 12 -eq 0) {
-              try { $null = & $ts ping --c 1 --timeout 1s 100.100.100.100 2>$null } catch {}
+            # --- Speed/Latency check (every 5s) ---
+            try {
+              # Ping Tailscale magic DNS to measure round-trip
+              $pingResult = Test-Connection -ComputerName "100.100.100.100" -Count 1 -TimeoutSeconds 1 -ErrorAction SilentlyContinue
+              $latencyMs = if ($pingResult) { [math]::Round($pingResult.ResponseTime, 2) } else { $null }
+
+              # Quick throughput hint via Tailscale status (no heavy download)
+              $tsStatus = & $ts status --json 2>$null | ConvertFrom-Json -ErrorAction SilentlyContinue
+              $derpRegion = if ($tsStatus.Self.DerpRegion) { $tsStatus.Self.DerpRegion } else { "unknown" }
+
+              if ($latencyMs) {
+                Write-Host "[Guardian tick=$tick] Latency=${latencyMs}ms | DERP=$derpRegion"
+              } else {
+                Write-Host "[Guardian tick=$tick] Latency=timeout | DERP=$derpRegion"
+              }
+
+              # If latency spikes, trigger a soft Tailscale refresh without dropping the session
+              if ($latencyMs -and $latencyMs -gt 200) {
+                Write-Host "[Guardian] High latency detected, refreshing Tailscale path..."
+                & $ts ping --c 1 --timeout 2s 100.100.100.100 2>$null | Out-Null
+                Start-Sleep -Milliseconds 500
+              }
+            } catch {
+              Write-Host "[Guardian tick=$tick] Check skipped (error)"
             }
 
-            # Memory
-            if ($tick % 18 -eq 0) {
+            # --- Memory hygiene ---
+            if ($tick % 12 -eq 0) {
               try {
                 [System.GC]::Collect()
                 [System.GC]::WaitForPendingFinalizers()
               } catch {}
             }
 
-            if ($tick % 90 -eq 0) {
+            if ($tick % 60 -eq 0) {
               $os = Get-CimInstance Win32_OperatingSystem
               $free = [math]::Round($os.FreePhysicalMemory / 1KB)
               Write-Host "[Guardian] tick=$tick | FreeRAM=${free}MB"
             }
 
-            Start-Sleep -Milliseconds 350
+            Start-Sleep -Seconds 5
           }
           Write-Host "[OK] Guardian finished"
