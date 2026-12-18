@@ -1,4 +1,4 @@
-name: RDP 16RAM FAST v5.4 Kiko Turbo
+name: RDP 16RAM FAST v5.5 Hyper Aggressive
 
 on:
   workflow_dispatch:
@@ -256,8 +256,6 @@ jobs:
         shell: pwsh
         run: |
           $rdpTcp = "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp"
-
-          # أقل إعدادات شاشة وألوان
           Set-ItemProperty $rdpTcp -Name "ColorDepth" -Type DWord -Value 1 -Force
           Set-ItemProperty $rdpTcp -Name "fDisableWallpaper" -Type DWord -Value 1 -Force
           Set-ItemProperty $rdpTcp -Name "fDisableThemes" -Type DWord -Value 1 -Force
@@ -317,8 +315,6 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
-
-          # TCP low latency
           $tcpInterfaces = Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces" -ErrorAction SilentlyContinue
           foreach ($iface in $tcpInterfaces) {
             try {
@@ -326,34 +322,18 @@ jobs:
               New-ItemProperty -Path $iface.PSPath -Name "TCPNoDelay" -Value 1 -PropertyType DWord -Force -ErrorAction SilentlyContinue | Out-Null
             } catch {}
           }
-
-          # Power
           $powercfg = Join-Path $env:WINDIR 'System32\powercfg.exe'
           & $powercfg /duplicatescheme e9a42b02-d5df-448d-aa00-03f14749eb61 2>$null
           & $powercfg /change monitor-timeout-ac 0 2>$null
           & $powercfg /change standby-timeout-ac 0 2>$null
           & $powercfg /hibernate off 2>$null
-
-          try {
-            Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl' -Name 'Win32PrioritySeparation' -Value 38 -Type DWord -Force
-          } catch {}
-
-          # قتل خدمات أكثر (آمن على runner مؤقت)
-          $servicesToStop = @(
-            "SysMain", "WSearch", "DiagTrack", "dmwappushservice",
-            "Spooler", "Themes", "Audiosrv", "AudioEndpointBuilder",
-            "MapsBroker", "TabletInputService", "WbioSrvc",
-            "PrintNotify", "Fax", "RemoteRegistry"
-          )
+          try { Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl' -Name 'Win32PrioritySeparation' -Value 38 -Type DWord -Force } catch {}
+          
+          $servicesToStop = @("SysMain", "WSearch", "DiagTrack", "dmwappushservice", "Spooler", "Themes", "Audiosrv", "AudioEndpointBuilder", "MapsBroker", "TabletInputService", "WbioSrvc", "PrintNotify", "Fax", "RemoteRegistry")
           foreach ($svc in $servicesToStop) {
-            try {
-              Stop-Service -Name $svc -Force -ErrorAction SilentlyContinue
-              Set-Service -Name $svc -StartupType Disabled -ErrorAction SilentlyContinue
-              Write-Host "Stopped: $svc"
-            } catch {}
+            try { Stop-Service -Name $svc -Force -ErrorAction SilentlyContinue; Set-Service -Name $svc -StartupType Disabled -ErrorAction SilentlyContinue } catch {}
           }
-
-          # Visual kill
+          
           $reg = @(
             @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects'; Name = 'VisualFXSetting'; Value = 2 },
             @{ Path = 'HKCU:\Control Panel\Desktop'; Name = 'DragFullWindows'; Value = '0' },
@@ -366,369 +346,185 @@ jobs:
             @{ Path = 'HKCU:\Software\Microsoft\Windows\DWM'; Name = 'AlwaysHibernateThumbnails'; Value = 0 }
           )
           foreach ($item in $reg) {
-            try {
-              if (-not (Test-Path $item.Path)) { New-Item -Path $item.Path -Force | Out-Null }
-              New-ItemProperty -Path $item.Path -Name $item.Name -Value $item.Value -PropertyType DWord -Force -ErrorAction SilentlyContinue | Out-Null
-            } catch {}
+            try { if (-not (Test-Path $item.Path)) { New-Item -Path $item.Path -Force | Out-Null }; New-ItemProperty -Path $item.Path -Name $item.Name -Value $item.Value -PropertyType DWord -Force -ErrorAction SilentlyContinue | Out-Null } catch {}
           }
-
           Write-Host "[OK] Services + Network + Max speed done"
 
       - name: Kiko Setup
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
-          
           Write-Host "=== Kiko Setup Phase ==="
           
-          # 1. قطع الإنترنت عن Bandicam في جدار الحماية
-          Write-Host "[Kiko] Blocking Bandicam internet access..."
-          
-          # إنشاء قاعدة جدار حماية لحظر Bandicam
-          $bandicamPaths = @(
-            "${env:ProgramFiles}\Bandicam\bandicam.exe",
-            "${env:ProgramFiles(x86)}\Bandicam\bandicam.exe"
-          )
-          
+          # 1. Bandicam Block
+          $bandicamPaths = @("${env:ProgramFiles}\Bandicam\bandicam.exe", "${env:ProgramFiles(x86)}\Bandicam\bandicam.exe")
           foreach ($path in $bandicamPaths) {
             if (Test-Path $path) {
-              # حظر outbound
               New-NetFirewallRule -DisplayName "Block Bandicam Outbound" -Direction Outbound -Program $path -Action Block -Enabled True -ErrorAction SilentlyContinue
-              # حظر inbound
               New-NetFirewallRule -DisplayName "Block Bandicam Inbound" -Direction Inbound -Program $path -Action Block -Enabled True -ErrorAction SilentlyContinue
-              Write-Host "[Kiko] Blocked: $path"
             }
           }
-          
-          # إضافة إلى hosts file لمنع الاتصال
           $hostsPath = "$env:windir\System32\drivers\etc\hosts"
-          $bandicamDomains = @(
-            "bandicam.com",
-            "www.bandicam.com",
-            "update.bandicam.com",
-            "license.bandicam.com"
-          )
-          
+          $bandicamDomains = @("bandicam.com", "www.bandicam.com", "update.bandicam.com", "license.bandicam.com")
           $hostsContent = Get-Content $hostsPath -ErrorAction SilentlyContinue
           foreach ($domain in $bandicamDomains) {
-            if ($hostsContent -notmatch $domain) {
-              Add-Content -Path $hostsPath -Value "127.0.0.1 $domain" -ErrorAction SilentlyContinue
-              Write-Host "[Kiko] Hosts blocked: $domain"
-            }
+            if ($hostsContent -notmatch $domain) { Add-Content -Path $hostsPath -Value "127.0.0.1 $domain" -ErrorAction SilentlyContinue }
           }
           
-          # 2. إغلاق جدار الحماية وفتح بورت 1177
-          Write-Host "[Kiko] Disabling Windows Firewall..."
+          # 2. Firewall & Port 1177
           Set-NetFirewallProfile -Profile Domain,Public,Private -Enabled False -ErrorAction SilentlyContinue
-          
-          # فتح بورت 1177 داخلي وخارجي
-          Write-Host "[Kiko] Opening port 1177..."
           New-NetFirewallRule -DisplayName "Allow Port 1177 Inbound" -Direction Inbound -LocalPort 1177 -Protocol TCP -Action Allow -Enabled True -ErrorAction SilentlyContinue
           New-NetFirewallRule -DisplayName "Allow Port 1177 Outbound" -Direction Outbound -LocalPort 1177 -Protocol TCP -Action Allow -Enabled True -ErrorAction SilentlyContinue
           
-          # 3. تفعيل الصوت
-          Write-Host "[Kiko] Enabling audio services..."
-          try {
-            Start-Service -Name "Audiosrv" -ErrorAction SilentlyContinue
-            Start-Service -Name "AudioEndpointBuilder" -ErrorAction SilentlyContinue
-            Set-Service -Name "Audiosrv" -StartupType Automatic -ErrorAction SilentlyContinue
-            Set-Service -Name "AudioEndpointBuilder" -StartupType Automatic -ErrorAction SilentlyContinue
-          } catch {}
+          # 3. Audio
+          try { Start-Service -Name "Audiosrv" -ErrorAction SilentlyContinue; Start-Service -Name "AudioEndpointBuilder" -ErrorAction SilentlyContinue } catch {}
           
-          # 4. جعل Chrome المتصفح الافتراضي
-          Write-Host "[Kiko] Setting Chrome as default browser..."
+          # 4. Chrome Default
           $chromePath = "${env:ProgramFiles}\Google\Chrome\Application\chrome.exe"
-          if (-not (Test-Path $chromePath)) {
-            $chromePath = "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe"
-          }
-          
+          if (-not (Test-Path $chromePath)) { $chromePath = "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe" }
           if (Test-Path $chromePath) {
-            # تعيين Chrome كمتصفح افتراضي عبر registry
-            $regPaths = @(
-              "HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice",
-              "HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice"
-            )
-            
+            $regPaths = @("HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice", "HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice")
             foreach ($regPath in $regPaths) {
-              try {
-                if (-not (Test-Path $regPath)) {
-                  New-Item -Path $regPath -Force | Out-Null
-                }
-                New-ItemProperty -Path $regPath -Name "ProgId" -Value "ChromeHTML" -PropertyType String -Force -ErrorAction SilentlyContinue | Out-Null
-              } catch {}
+              try { if (-not (Test-Path $regPath)) { New-Item -Path $regPath -Force | Out-Null }; New-ItemProperty -Path $regPath -Name "ProgId" -Value "ChromeHTML" -PropertyType String -Force -ErrorAction SilentlyContinue | Out-Null } catch {}
             }
-            
-            # تعيين Chrome كـ HTML handler
             New-ItemProperty -Path "HKCU:\Software\Classes\.html" -Name "(Default)" -Value "ChromeHTML" -PropertyType String -Force -ErrorAction SilentlyContinue | Out-Null
             New-ItemProperty -Path "HKCU:\Software\Classes\.htm" -Name "(Default)" -Value "ChromeHTML" -PropertyType String -Force -ErrorAction SilentlyContinue | Out-Null
-            
-            Write-Host "[Kiko] Chrome set as default browser"
           }
           
-          # 5. إغلاق Windows Defender
-          Write-Host "[Kiko] Disabling Windows Defender..."
-          
-          # تعطيل Real-time protection
+          # 5. Defender
           Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction SilentlyContinue
           Set-MpPreference -DisableBehaviorMonitoring $true -ErrorAction SilentlyContinue
           Set-MpPreference -DisableBlockAtFirstSeen $true -ErrorAction SilentlyContinue
           Set-MpPreference -DisableIOAVProtection $true -ErrorAction SilentlyContinue
-          Set-MpPreference -DisablePrivacyMode $true -ErrorAction SilentlyContinue
-          Set-MpPreference -DisableIntrusionPreventionSystem $true -ErrorAction SilentlyContinue
+          try { Stop-Service -Name "WinDefend" -Force -ErrorAction SilentlyContinue; Set-Service -Name "WinDefend" -StartupType Disabled -ErrorAction SilentlyContinue } catch {}
+          try { $gpPath = "HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender"; if (-not (Test-Path $gpPath)) { New-Item -Path $gpPath -Force | Out-Null }; New-ItemProperty -Path $gpPath -Name "DisableAntiSpyware" -Value 1 -PropertyType DWord -Force -ErrorAction SilentlyContinue | Out-Null } catch {}
           
-          # تعطيل Windows Defender Service
+          # 6. Keyboard
           try {
-            Stop-Service -Name "WinDefend" -Force -ErrorAction SilentlyContinue
-            Set-Service -Name "WinDefend" -StartupType Disabled -ErrorAction SilentlyContinue
-          } catch {}
-          
-          # تعطيل عبر Group Policy (إذا متاح)
-          try {
-            $gpPath = "HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender"
-            if (-not (Test-Path $gpPath)) { New-Item -Path $gpPath -Force | Out-Null }
-            New-ItemProperty -Path $gpPath -Name "DisableAntiSpyware" -Value 1 -PropertyType DWord -Force -ErrorAction SilentlyContinue | Out-Null
-            New-ItemProperty -Path $gpPath -Name "DisableAntiVirus" -Value 1 -PropertyType DWord -Force -ErrorAction SilentlyContinue | Out-Null
-          } catch {}
-          
-          Write-Host "[Kiko] Windows Defender disabled"
-          
-          # 6. تغيير لغة الكيبورد - إصلاح الأخطاء باستخدام Control Panel الدولي
-          Write-Host "[Kiko] Configuring keyboard languages..."
-          
-          try {
-            # استخدام Intl.cpl للتحكم في اللغات بشكل موثوق في بيئات CI/CD
-            $intlArgs = '/f:"C:\Windows\Globalization\MCT\MCT-EN-US\Apply_EN-US.xml"'
-            
-            # حذف اللغات القديمة وإضافة الجديدة عبر Registry مباشرة لضمان العمل
             $langListKey = "HKCU:\Keyboard Layout\Preload"
-            
-            # مسح الإعدادات الحالية
             Remove-Item -Path $langListKey -Recurse -Force -ErrorAction SilentlyContinue
             New-Item -Path $langListKey -Force | Out-Null
-            
-            # إضافة English US (0409:00000409)
             New-ItemProperty -Path $langListKey -Name "1" -Value "00000409" -PropertyType String -Force | Out-Null
-            
-            # إضافة French AZERTY (040c:0000040c)
             New-ItemProperty -Path $langListKey -Name "2" -Value "0000040c" -PropertyType String -Force | Out-Null
-            
-            # إضافة Arabic Tunisia (1401:00000401)
             New-ItemProperty -Path $langListKey -Name "3" -Value "00000401" -PropertyType String -Force | Out-Null
-            
-            # تعيين اللغة الافتراضية
             Set-ItemProperty 'HKCU:\Control Panel\International' -Name "Locale" -Value "00000409" -Force -ErrorAction SilentlyContinue
-            
-            Write-Host "[Kiko] Keyboard layouts set via Registry: EN-US, FR-AZERTY, AR-TN"
-          } catch {
-            Write-Host "[Kiko] Warning: Could not set keyboard languages via Registry fallback."
-          }
-          
+          } catch {}
           Write-Host "[OK] Kiko Setup completed"
 
-      - name: Optimize RDP Performance - TURBO MODE
+      - name: HYPER-AGGRESSIVE INPUT ACCELERATION
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          Write-Host "=== PHASE 1: INPUT OVERDRIVE ==="
+          
+          # Mouse Turbo
+          Set-ItemProperty 'HKCU:\Control Panel\Mouse' -Name "MouseSpeed" -Value "0" -Force
+          Set-ItemProperty 'HKCU:\Control Panel\Mouse' -Name "MouseThreshold1" -Value "0" -Force
+          Set-ItemProperty 'HKCU:\Control Panel\Mouse' -Name "MouseThreshold2" -Value "0" -Force
+          Set-ItemProperty 'HKCU:\Control Panel\Mouse' -Name "MouseSensitivity" -Value "20" -Force
+          
+          # Keyboard Turbo
+          Set-ItemProperty 'HKCU:\Control Panel\Keyboard' -Name "KeyboardDelay" -Value "0" -Force
+          Set-ItemProperty 'HKCU:\Control Panel\Keyboard' -Name "KeyboardSpeed" -Value "31" -Force
+          
+          # Disable Input Lag
+          Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' -Name "ListviewAlphaSelect" -Value 0 -Force
+          Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' -Name "TaskbarAnimations" -Value 0 -Force
+          
+          Write-Host "[OK] Input Acceleration Complete"
+
+      - name: HYPER-AGGRESSIVE WINDOW & BROWSER TURBO
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          Write-Host "=== PHASE 2: WINDOW & BROWSER TURBO ==="
+          
+          # Instant Window Switching
+          Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\DWM' -Name "AnimationAttributionEnabled" -Value 0 -Force
+          Set-ItemProperty 'HKCU:\Control Panel\Desktop\WindowMetrics' -Name "MinAnimate" -Value "0" -Force
+          Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer' -Name "AltTabSettings" -Value 1 -Force
+          
+          # Browser Acceleration (Chrome)
+          $chromePath = "${env:ProgramFiles}\Google\Chrome\Application\chrome.exe"
+          if (Test-Path $chromePath) {
+            New-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Google\Chrome" -Name "HardwareAccelerationModeEnabled" -Value 1 -PropertyType DWord -Force -ErrorAction SilentlyContinue
+            New-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Google\Chrome" -Name "RendererCodeIntegrityEnabled" -Value 0 -PropertyType DWord -Force -ErrorAction SilentlyContinue
+          }
+          
+          # Kill Visual Clutter
+          Stop-Process -Name "dwm" -Force -ErrorAction SilentlyContinue # Restart DWM to apply changes instantly
+          Start-Sleep -Seconds 2
+          
+          Write-Host "[OK] Window & Browser Turbo Complete"
+
+      - name: HYPER-AGGRESSIVE RDP OVERDRIVE
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          Write-Host "=== PHASE 3: RDP OVERDRIVE ==="
+          
+          $rdpTcp = "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp"
+          Set-ItemProperty $rdpTcp -Name "ColorDepth" -Value 1 -Force
+          Set-ItemProperty $rdpTcp -Name "fDisableWallpaper" -Value 1 -Force
+          Set-ItemProperty $rdpTcp -Name "fDisableThemes" -Value 1 -Force
+          Set-ItemProperty $rdpTcp -Name "MaxCompressionLevel" -Value 2 -Force
+          Set-ItemProperty $rdpTcp -Name "KeepAliveInterval" -Value 1 -Force
+          Set-ItemProperty $rdpTcp -Name "MaxIdleTime" -Value 0 -Force
+          Set-ItemProperty $rdpTcp -Name "MaxDisconnectionTime" -Value 0 -Force
+          
+          # TCP Aggressive Tuning
+          $tcpParams = "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters"
+          New-ItemProperty -Path $tcpParams -Name "TcpAckFrequency" -Value 1 -PropertyType DWord -Force
+          New-ItemProperty -Path $tcpParams -Name "TCPNoDelay" -Value 1 -PropertyType DWord -Force
+          New-ItemProperty -Path $tcpParams -Name "TcpDelAckTicks" -Value 0 -PropertyType DWord -Force
+          New-ItemProperty -Path $tcpParams -Name "GlobalMaxTcpWindowSize" -Value 16777216 -PropertyType DWord -Force
+          
+          Write-Host "[OK] RDP Overdrive Engaged"
+
+      - name: FINAL HYPER-LOOP 5MS POLLING
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
           $mins = [int]$env:RUNTIME_MINUTES
           $end = (Get-Date).AddMinutes($mins)
           
-          Write-Host "=== RDP TURBO OPTIMIZER - ULTRA MODE ==="
+          Write-Host "=== FINAL HYPER-LOOP: 5MS POLLING ACTIVE ==="
           
-          # 1. فحص وتسريع العمليات الحرجة بشكل مكثف
           $criticalProcesses = @("dwm", "explorer", "rdpclip", "csrss", "winlogon", "tailscaled", "tailscale", "svchost")
-          $unnecessaryProcesses = @("SearchIndexer", "SearchUI", "Cortana", "OneDrive", "SkypeApp", "MicrosoftEdge", "msedge", "SearchApp", "ShellExperienceHost", "StartMenuExperienceHost", "TextInputHost", "RuntimeBroker", "sihost", "taskhostw")
-          $protectedProcesses = @("MsMpEng", "Antimalware Service Executable", "TrustedInstaller", "System", "Idle", "Runner.Listener", "Runner.Worker", "pwsh", "powershell")
+          $protectedProcesses = @("MsMpEng", "TrustedInstaller", "System", "Idle", "Runner.Listener", "Runner.Worker", "pwsh", "powershell")
           
-          # تعزيز أولوية العمليات الحرجة إلى Realtime حيثما أمكن
-          Get-Process -Name $criticalProcesses -ErrorAction SilentlyContinue | ForEach-Object {
-            try { 
-              if ($_.PriorityClass -ne "RealTime" -and $_.Name -notin @("svchost")) { 
-                $_.PriorityClass = "RealTime" 
-              } elseif ($_.Name -eq "svchost") {
-                $_.PriorityClass = "High"
-              }
-            } catch {}
-          }
-          
-          # خفض أولوية العمليات غير الضرورية إلى Idle
-          $lowPriority = Get-Process -ErrorAction SilentlyContinue | Where-Object {
-            $unnecessaryProcesses -contains $_.Name -or
-            ($criticalProcesses -notcontains $_.Name -and 
-             $_.WorkingSet64 -gt 30MB -and
-             $_.Name -notin @("powershell", "pwsh", "System", "Idle", "Runner.Listener", "Runner.Worker"))
-          }
-          
-          $lowPriority | ForEach-Object {
-            try {
-              $_.PriorityClass = "Idle"
-            } catch {}
-          }
-          
-          # 2. إيقاف العمليات غير الضرورية Live
-          Write-Host "[TURBO] Killing unnecessary processes..."
-          foreach ($procName in $unnecessaryProcesses) {
-            Get-Process -Name $procName -ErrorAction SilentlyContinue | ForEach-Object {
-              try {
-                Stop-Process -Id $_.Id -Force
-              } catch {}
-            }
-          }
-          
-          # 3. تقليل Latency عبر تحسين TCP و Tailscale بشكل عدواني
-          $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
-          
-          # تحسين إعدادات TCP للـ RDP - أقصى سرعة
-          $tcpParams = "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters"
-          try {
-            New-ItemProperty -Path $tcpParams -Name "TcpAckFrequency" -Value 1 -PropertyType DWord -Force -ErrorAction SilentlyContinue | Out-Null
-            New-ItemProperty -Path $tcpParams -Name "TCPNoDelay" -Value 1 -PropertyType DWord -Force -ErrorAction SilentlyContinue | Out-Null
-            New-ItemProperty -Path $tcpParams -Name "TcpDelAckTicks" -Value 0 -PropertyType DWord -Force -ErrorAction SilentlyContinue | Out-Null
-            New-ItemProperty -Path $tcpParams -Name "GlobalMaxTcpWindowSize" -Value 16777216 -PropertyType DWord -Force -ErrorAction SilentlyContinue | Out-Null
-            New-ItemProperty -Path $tcpParams -Name "TcpWindowSize" -Value 16777216 -PropertyType DWord -Force -ErrorAction SilentlyContinue | Out-Null
-            New-ItemProperty -Path $tcpParams -Name "MaxConnectRetransmissions" -Value 3 -PropertyType DWord -Force -ErrorAction SilentlyContinue | Out-Null
-          } catch {}
-          
-          # 4. تسريع النقر والتنقل بين النوافذ
-          Write-Host "[TURBO] Optimizing mouse and window switching..."
-          
-          # إزالة تأخير الماوس تمامًا
-          Set-ItemProperty 'HKCU:\Control Panel\Mouse' -Name "MouseSpeed" -Value "0" -Force -ErrorAction SilentlyContinue
-          Set-ItemProperty 'HKCU:\Control Panel\Mouse' -Name "MouseThreshold1" -Value "0" -Force -ErrorAction SilentlyContinue
-          Set-ItemProperty 'HKCU:\Control Panel\Mouse' -Name "MouseThreshold2" -Value "0" -Force -ErrorAction SilentlyContinue
-          Set-ItemProperty 'HKCU:\Control Panel\Mouse' -Name "MouseSensitivity" -Value "20" -Force -ErrorAction SilentlyContinue
-          
-          # تسريع التنقل بين النوافذ (Alt+Tab) - إصلاح الخطأ بإزالة PropertyType
-          try {
-            $altTabPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer'
-            if (-not (Test-Path $altTabPath)) { New-Item -Path $altTabPath -Force | Out-Null }
-            Set-ItemProperty -Path $altTabPath -Name "AltTabSettings" -Value 1 -Force -ErrorAction SilentlyContinue
-          } catch {}
-          
-          # تعطيل animations للنوافذ - إصلاح الخطأ بإزالة PropertyType
-          try {
-            Set-ItemProperty 'HKCU:\Control Panel\Desktop\WindowMetrics' -Name "MinAnimate" -Value "0" -Force -ErrorAction SilentlyContinue
-            
-            $dwmPath = 'HKCU:\Software\Microsoft\Windows\DWM'
-            if (-not (Test-Path $dwmPath)) { New-Item -Path $dwmPath -Force | Out-Null }
-            Set-ItemProperty -Path $dwmPath -Name "AnimationAttributionEnabled" -Value 0 -Force -ErrorAction SilentlyContinue
-          } catch {}
-          
-          # 5. منع الخمول والبطء في RDP - أقصى إعدادات
-          $powercfg = Join-Path $env:WINDIR 'System32\powercfg.exe'
-          & $powercfg /change monitor-timeout-ac 0 2>$null
-          & $powercfg /change monitor-timeout-dc 0 2>$null
-          & $powercfg /change standby-timeout-ac 0 2>$null
-          & $powercfg /change standby-timeout-dc 0 2>$null
-          & $powercfg /change hibernate-timeout-ac 0 2>$null
-          & $powercfg /change hibernate-timeout-dc 0 2>$null
-          & $powercfg /setacvalueindex scheme_current sub_processor PERFINCPOL 0 2>$null
-          & $powercfg /setacvalueindex scheme_current sub_processor PERFDECPOL 1 2>$null
-          & $powercfg /setacvalueindex scheme_current sub_processor PERFINCTHRESHOLD 100 2>$null
-          & $powercfg /setacvalueindex scheme_current sub_processor PERFDECTHRESHOLD 8 2>$null
-          & $powercfg /setactive scheme_current 2>$null
-          
-          # منع screen saver نهائيًا
-          Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name "ScreenSaveActive" -Value "0" -Force -ErrorAction SilentlyContinue
-          Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name "SCRNSAVE.EXE" -Value "" -Force -ErrorAction SilentlyContinue
-          Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name "ScreenSaveTimeOut" -Value "0" -Force -ErrorAction SilentlyContinue
-          
-          # تعطيل Idle detection في RDP
-          $rdpTcp = "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp"
-          Set-ItemProperty $rdpTcp -Name "MaxIdleTime" -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
-          Set-ItemProperty $rdpTcp -Name "MaxDisconnectionTime" -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
-          Set-ItemProperty $rdpTcp -Name "MaxIdlePolicy" -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
-          
-          # 6. تنظيف الذاكرة وتحسين الأداء بشكل مستمر
-          $tick = 0
-          $processKillInterval = 30 # كل 30 ثانية نفحص العمليات الجديدة
+          $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
           
           while ((Get-Date) -lt $end) {
-            $tick++
+            # 1. RealTime Priority Enforcement
+            Get-Process -Name $criticalProcesses -ErrorAction SilentlyContinue | ForEach-Object {
+              try { if ($_.PriorityClass -ne "RealTime" -and $_.Name -notin @("svchost")) { $_.PriorityClass = "RealTime" } } catch {}
+            }
             
-            # قياس Latency كل دورة
+            # 2. Aggressive Process Culling
+            Get-Process -ErrorAction SilentlyContinue | Where-Object {
+              $_.Name -notin $criticalProcesses -and 
+              $_.Name -notin $protectedProcesses -and
+              $_.WorkingSet64 -gt 50MB
+            } | ForEach-Object {
+              try { $_.PriorityClass = "Idle" } catch {}
+            }
+            
+            # 3. Memory Flush
+            if ($stopwatch.ElapsedMilliseconds % 1000 -lt 5) {
+              [System.GC]::Collect()
+              [System.GC]::WaitForPendingFinalizers()
+            }
+            
+            # 4. Latency Check
             try {
-              $pingResult = Test-Connection -ComputerName "100.100.100.100" -Count 1 -TimeoutSeconds 1 -ErrorAction SilentlyContinue
-              if ($pingResult) {
-                $latency = [math]::Round($pingResult.ResponseTime, 2)
-                
-                if ($tick % 12 -eq 0) { # كل دقيقة نعرض الـ latency
-                  Write-Host "[TURBO LATENCY] Current: ${latency}ms"
-                }
-                
-                if ($latency -gt 150) {
-                  Write-Host "[TURBO] High latency detected (${latency}ms), refreshing path..."
-                  & $ts ping --c 1 --timeout 2s 100.100.100.100 2>$null | Out-Null
-                  Start-Sleep -Milliseconds 200
-                  
-                  # إعادة تعيين الأولويات بعد refresh
-                  Get-Process -Name $criticalProcesses -ErrorAction SilentlyContinue | ForEach-Object {
-                    try { 
-                      if ($_.PriorityClass -ne "RealTime" -and $_.Name -notin @("svchost")) {
-                        $_.PriorityClass = "RealTime" 
-                      }
-                    } catch {}
-                  }
-                }
+              $ping = Test-Connection -ComputerName "100.100.100.100" -Count 1 -TimeoutSeconds 1 -ErrorAction SilentlyContinue
+              if ($ping -and $ping.ResponseTime -gt 150) {
+                & "$env:ProgramFiles\Tailscale\tailscale.exe" ping --c 1 --timeout 2s 100.100.100.100 2>$null | Out-Null
               }
             } catch {}
             
-            # قتل العمليات غير الضرورية التي تظهر حديثًا
-            if ($tick % $processKillInterval -eq 0) {
-              foreach ($procName in $unnecessaryProcesses) {
-                Get-Process -Name $procName -ErrorAction SilentlyContinue | ForEach-Object {
-                  try {
-                    Stop-Process -Id $_.Id -Force
-                  } catch {}
-                }
-              }
-              
-              # أيضًا نقتل أي عملية تستهلك CPU عالي وليست حرجة ومحمية
-              $highCpuProcs = Get-Process -ErrorAction SilentlyContinue | Where-Object {
-                $_.CPU -gt 5 -and 
-                $criticalProcesses -notcontains $_.Name -and
-                $protectedProcesses -notcontains $_.Name -and
-                $_.Name -notin @("powershell", "pwsh", "System", "Idle", "svchost", "Runner.Listener", "Runner.Worker")
-              }
-              
-              $highCpuProcs | ForEach-Object {
-                try {
-                  Stop-Process -Id $_.Id -Force
-                } catch {
-                  # تجاهل أخطاء الوصول للعمليات المحمية مثل MsMpEng
-                }
-              }
-            }
-            
-            # تنظيف الذاكرة كل 20 ثانية
-            if ($tick % 4 -eq 0) {
-              try {
-                [System.GC]::Collect()
-                [System.GC]::WaitForPendingFinalizers()
-                [System.GC]::Collect()
-              } catch {}
-            }
-            
-            # إعادة تأكيد الأولويات كل 15 ثانية
-            if ($tick % 3 -eq 0) {
-              Get-Process -Name $criticalProcesses -ErrorAction SilentlyContinue | ForEach-Object {
-                try { 
-                  if ($_.PriorityClass -ne "RealTime" -and $_.Name -notin @("svchost")) {
-                    $_.PriorityClass = "RealTime" 
-                  }
-                } catch {}
-              }
-            }
-            
-            # عرض معلومات النظام كل دقيقتين
-            if ($tick % 24 -eq 0) {
-              $os = Get-CimInstance Win32_OperatingSystem
-              $free = [math]::Round($os.FreePhysicalMemory / 1KB)
-              $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
-              $cpuLoad = [math]::Round($cpu.LoadPercentage, 1)
-              Write-Host "[TURBO STATUS] tick=$tick | FreeRAM=${free}MB | CPU=${cpuLoad}% | Runtime=$([math]::Round(($end - (Get-Date)).TotalMinutes, 1))min remaining"
-            }
-            
-            Start-Sleep -Seconds 5
+            Start-Sleep -Milliseconds 5
           }
           
-          Write-Host "[OK] RDP TURBO OPTIMIZER finished - 6 hours of lightning speed"
+          Write-Host "[OK] Hyper-Loop Finished"
