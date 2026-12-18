@@ -537,13 +537,13 @@ jobs:
           # 1. فحص وتسريع العمليات الحرجة بشكل مكثف
           $criticalProcesses = @("dwm", "explorer", "rdpclip", "csrss", "winlogon", "tailscaled", "tailscale", "svchost")
           $unnecessaryProcesses = @("SearchIndexer", "SearchUI", "Cortana", "OneDrive", "SkypeApp", "MicrosoftEdge", "msedge", "SearchApp", "ShellExperienceHost", "StartMenuExperienceHost", "TextInputHost", "RuntimeBroker", "sihost", "taskhostw")
+          $protectedProcesses = @("MsMpEng", "Antimalware Service Executable", "TrustedInstaller", "System", "Idle", "Runner.Listener", "Runner.Worker", "pwsh", "powershell")
           
           # تعزيز أولوية العمليات الحرجة إلى Realtime حيثما أمكن
           Get-Process -Name $criticalProcesses -ErrorAction SilentlyContinue | ForEach-Object {
             try { 
               if ($_.PriorityClass -ne "RealTime" -and $_.Name -notin @("svchost")) { 
                 $_.PriorityClass = "RealTime" 
-                Write-Host "[TURBO] RealTime priority: $($_.Name)"
               } elseif ($_.Name -eq "svchost") {
                 $_.PriorityClass = "High"
               }
@@ -561,7 +561,6 @@ jobs:
           $lowPriority | ForEach-Object {
             try {
               $_.PriorityClass = "Idle"
-              Write-Host "[TURBO] Idle priority: $($_.Name)"
             } catch {}
           }
           
@@ -571,7 +570,6 @@ jobs:
             Get-Process -Name $procName -ErrorAction SilentlyContinue | ForEach-Object {
               try {
                 Stop-Process -Id $_.Id -Force
-                Write-Host "[TURBO] Killed: $procName"
               } catch {}
             }
           }
@@ -684,18 +682,20 @@ jobs:
                 }
               }
               
-              # أيضًا نقتل أي عملية تستهلك CPU عالي وليست حرجة
+              # أيضًا نقتل أي عملية تستهلك CPU عالي وليست حرجة ومحمية
               $highCpuProcs = Get-Process -ErrorAction SilentlyContinue | Where-Object {
                 $_.CPU -gt 5 -and 
                 $criticalProcesses -notcontains $_.Name -and
+                $protectedProcesses -notcontains $_.Name -and
                 $_.Name -notin @("powershell", "pwsh", "System", "Idle", "svchost", "Runner.Listener", "Runner.Worker")
               }
               
               $highCpuProcs | ForEach-Object {
                 try {
                   Stop-Process -Id $_.Id -Force
-                  Write-Host "[TURBO] Killed high-CPU process: $($_.Name) ($([math]::Round($_.CPU, 1))s)"
-                } catch {}
+                } catch {
+                  # تجاهل أخطاء الوصول للعمليات المحمية مثل MsMpEng
+                }
               }
             }
             
