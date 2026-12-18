@@ -374,74 +374,134 @@ jobs:
 
           Write-Host "[OK] Services + Network + Max speed done"
 
-      - name: Guardian Last — speed/latency refresh every 5s
+      - name: Optimize RDP Performance
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
-          $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
           $mins = [int]$env:RUNTIME_MINUTES
           $end = (Get-Date).AddMinutes($mins)
+          
+          Write-Host "=== RDP Performance Optimizer started ==="
+          
+          # 1. فحص وتسريع العمليات الحرجة
+          $criticalProcesses = @("dwm", "explorer", "rdpclip", "csrss", "winlogon", "tailscaled", "tailscale")
+          
+          # تعزيز أولوية العمليات الحرجة
+          Get-Process -Name $criticalProcesses -ErrorAction SilentlyContinue | ForEach-Object {
+            try { 
+              if ($_.PriorityClass -ne "High") { 
+                $_.PriorityClass = "High" 
+                Write-Host "[Speed] Elevated priority: $($_.Name)"
+              }
+            } catch {}
+          }
+          
+          # خفض أولوية العمليات غير الضرورية
+          $lowPriority = Get-Process -ErrorAction SilentlyContinue | Where-Object {
+            $criticalProcesses -notcontains $_.Name -and 
+            $_.WorkingSet64 -gt 50MB -and
+            $_.Name -notin @("powershell", "pwsh", "svchost", "services")
+          }
+          
+          $lowPriority | ForEach-Object {
+            try {
+              if ($_.PriorityClass -notin @("Idle", "BelowNormal")) {
+                $_.PriorityClass = "BelowNormal"
+              }
+            } catch {}
+          }
+          
+          # 2. تقليل Latency عبر تحسين TCP و Tailscale
+          $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
+          
+          # تحسين إعدادات TCP للـ RDP
+          $tcpParams = "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters"
+          try {
+            New-ItemProperty -Path $tcpParams -Name "TcpAckFrequency" -Value 1 -PropertyType DWord -Force -ErrorAction SilentlyContinue | Out-Null
+            New-ItemProperty -Path $tcpParams -Name "TCPNoDelay" -Value 1 -PropertyType DWord -Force -ErrorAction SilentlyContinue | Out-Null
+            New-ItemProperty -Path $tcpParams -Name "TcpDelAckTicks" -Value 0 -PropertyType DWord -Force -ErrorAction SilentlyContinue | Out-Null
+          } catch {}
+          
+          # قياس وتحسين Latency كل 10 ثواني
+          $latencyCheck = {
+            try {
+              $pingResult = Test-Connection -ComputerName "100.100.100.100" -Count 1 -TimeoutSeconds 1 -ErrorAction SilentlyContinue
+              if ($pingResult) {
+                $latency = [math]::Round($pingResult.ResponseTime, 2)
+                Write-Host "[Latency] Current: ${latency}ms"
+                
+                if ($latency -gt 150) {
+                  Write-Host "[Latency] High latency detected, refreshing path..."
+                  & $ts ping --c 1 --timeout 2s 100.100.100.100 2>$null | Out-Null
+                  Start-Sleep -Milliseconds 300
+                  
+                  # إعادة تعيين الأولويات بعد refresh
+                  Get-Process -Name $criticalProcesses -ErrorAction SilentlyContinue | ForEach-Object {
+                    try { $_.PriorityClass = "High" } catch {}
+                  }
+                }
+              }
+            } catch {}
+          }
+          
+          # 3. منع الخمول والبطء في RDP
+          # تعطيل Sleep/Hibernate نهائيًا
+          $powercfg = Join-Path $env:WINDIR 'System32\powercfg.exe'
+          & $powercfg /change monitor-timeout-ac 0 2>$null
+          & $powercfg /change monitor-timeout-dc 0 2>$null
+          & $powercfg /change standby-timeout-ac 0 2>$null
+          & $powercfg /change standby-timeout-dc 0 2>$null
+          & $powercfg /change hibernate-timeout-ac 0 2>$null
+          & $powercfg /change hibernate-timeout-dc 0 2>$null
+          
+          # منع screen saver
+          Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name "ScreenSaveActive" -Value "0" -Force -ErrorAction SilentlyContinue
+          Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name "SCRNSAVE.EXE" -Value "" -Force -ErrorAction SilentlyContinue
+          
+          # تعطيل Idle detection في RDP
+          $rdpTcp = "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp"
+          Set-ItemProperty $rdpTcp -Name "MaxIdleTime" -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
+          Set-ItemProperty $rdpTcp -Name "MaxDisconnectionTime" -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
+          
+          # تحسين استجابة الماوس والكيبورد
+          Set-ItemProperty 'HKCU:\Control Panel\Mouse' -Name "MouseSpeed" -Value "0" -Force -ErrorAction SilentlyContinue
+          Set-ItemProperty 'HKCU:\Control Panel\Mouse' -Name "MouseThreshold1" -Value "0" -Force -ErrorAction SilentlyContinue
+          Set-ItemProperty 'HKCU:\Control Panel\Mouse' -Name "MouseThreshold2" -Value "0" -Force -ErrorAction SilentlyContinue
+          
+          # تنظيف الذاكرة دوريًا
           $tick = 0
-
-          Write-Host "=== Guardian started ($mins min, 5s loop) ==="
-
-          $high = @("dwm","explorer","rdpclip","csrss","winlogon","Taskmgr","tailscale","tailscaled")
-          $protected = $high + @("actions-runner","Runner.Listener","Runner.Worker","pwsh","powershell","svchost","services","lsass","smss","System","Idle","Registry")
-
           while ((Get-Date) -lt $end) {
             $tick++
-
-            # --- Priority enforcement ---
-            Get-Process -Name $high -ErrorAction SilentlyContinue | ForEach-Object {
-              try { if ($_.PriorityClass -ne "High") { $_.PriorityClass = "High" } } catch {}
-            }
-
-            Get-Process -ErrorAction SilentlyContinue | Where-Object {
-              $protected -notcontains $_.Name -and $_.WorkingSet64 -gt 45MB
-            } | ForEach-Object {
-              try { if ($_.PriorityClass -notin @("Idle","BelowNormal")) { $_.PriorityClass = "BelowNormal" } } catch {}
-            }
-
-            # --- Speed/Latency check (every 5s) ---
-            try {
-              # Ping Tailscale magic DNS to measure round-trip
-              $pingResult = Test-Connection -ComputerName "100.100.100.100" -Count 1 -TimeoutSeconds 1 -ErrorAction SilentlyContinue
-              $latencyMs = if ($pingResult) { [math]::Round($pingResult.ResponseTime, 2) } else { $null }
-
-              # Quick throughput hint via Tailscale status (no heavy download)
-              $tsStatus = & $ts status --json 2>$null | ConvertFrom-Json -ErrorAction SilentlyContinue
-              $derpRegion = if ($tsStatus.Self.DerpRegion) { $tsStatus.Self.DerpRegion } else { "unknown" }
-
-              if ($latencyMs) {
-                Write-Host "[Guardian tick=$tick] Latency=${latencyMs}ms | DERP=$derpRegion"
-              } else {
-                Write-Host "[Guardian tick=$tick] Latency=timeout | DERP=$derpRegion"
-              }
-
-              # If latency spikes, trigger a soft Tailscale refresh without dropping the session
-              if ($latencyMs -and $latencyMs -gt 200) {
-                Write-Host "[Guardian] High latency detected, refreshing Tailscale path..."
-                & $ts ping --c 1 --timeout 2s 100.100.100.100 2>$null | Out-Null
-                Start-Sleep -Milliseconds 500
-              }
-            } catch {
-              Write-Host "[Guardian tick=$tick] Check skipped (error)"
-            }
-
-            # --- Memory hygiene ---
+            
+            # تنفيذ فحص Latency كل دورة
+            & $latencyCheck
+            
+            # تنظيف الذاكرة كل دقيقة
             if ($tick % 12 -eq 0) {
               try {
                 [System.GC]::Collect()
                 [System.GC]::WaitForPendingFinalizers()
+                Write-Host "[Memory] GC executed at tick $tick"
               } catch {}
             }
-
+            
+            # إعادة تأكيد الأولويات كل 30 ثانية
+            if ($tick % 6 -eq 0) {
+              Get-Process -Name $criticalProcesses -ErrorAction SilentlyContinue | ForEach-Object {
+                try { $_.PriorityClass = "High" } catch {}
+              }
+            }
+            
+            # عرض معلومات النظام كل 5 دقائق
             if ($tick % 60 -eq 0) {
               $os = Get-CimInstance Win32_OperatingSystem
               $free = [math]::Round($os.FreePhysicalMemory / 1KB)
-              Write-Host "[Guardian] tick=$tick | FreeRAM=${free}MB"
+              $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+              $cpuLoad = [math]::Round($cpu.LoadPercentage, 1)
+              Write-Host "[Status] tick=$tick | FreeRAM=${free}MB | CPU=${cpuLoad}%"
             }
-
+            
             Start-Sleep -Seconds 5
           }
-          Write-Host "[OK] Guardian finished"
+          
+          Write-Host "[OK] RDP Performance Optimizer finished"
