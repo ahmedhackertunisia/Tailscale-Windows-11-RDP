@@ -1,4 +1,4 @@
-name: RDP 16RAM FAST v5.5 Hyper Aggressive
+name: RDP 16RAM FAST v5.6 DERP Optimizer
 
 on:
   workflow_dispatch:
@@ -416,21 +416,14 @@ jobs:
         run: |
           $ErrorActionPreference = 'Continue'
           Write-Host "=== PHASE 1: INPUT OVERDRIVE ==="
-          
-          # Mouse Turbo
           Set-ItemProperty 'HKCU:\Control Panel\Mouse' -Name "MouseSpeed" -Value "0" -Force
           Set-ItemProperty 'HKCU:\Control Panel\Mouse' -Name "MouseThreshold1" -Value "0" -Force
           Set-ItemProperty 'HKCU:\Control Panel\Mouse' -Name "MouseThreshold2" -Value "0" -Force
           Set-ItemProperty 'HKCU:\Control Panel\Mouse' -Name "MouseSensitivity" -Value "20" -Force
-          
-          # Keyboard Turbo
           Set-ItemProperty 'HKCU:\Control Panel\Keyboard' -Name "KeyboardDelay" -Value "0" -Force
           Set-ItemProperty 'HKCU:\Control Panel\Keyboard' -Name "KeyboardSpeed" -Value "31" -Force
-          
-          # Disable Input Lag
           Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' -Name "ListviewAlphaSelect" -Value 0 -Force
           Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' -Name "TaskbarAnimations" -Value 0 -Force
-          
           Write-Host "[OK] Input Acceleration Complete"
 
       - name: HYPER-AGGRESSIVE WINDOW & BROWSER TURBO
@@ -438,23 +431,14 @@ jobs:
         run: |
           $ErrorActionPreference = 'Continue'
           Write-Host "=== PHASE 2: WINDOW & BROWSER TURBO ==="
-          
-          # Instant Window Switching
           Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\DWM' -Name "AnimationAttributionEnabled" -Value 0 -Force
           Set-ItemProperty 'HKCU:\Control Panel\Desktop\WindowMetrics' -Name "MinAnimate" -Value "0" -Force
           Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer' -Name "AltTabSettings" -Value 1 -Force
-          
-          # Browser Acceleration (Chrome)
           $chromePath = "${env:ProgramFiles}\Google\Chrome\Application\chrome.exe"
           if (Test-Path $chromePath) {
             New-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Google\Chrome" -Name "HardwareAccelerationModeEnabled" -Value 1 -PropertyType DWord -Force -ErrorAction SilentlyContinue
             New-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Google\Chrome" -Name "RendererCodeIntegrityEnabled" -Value 0 -PropertyType DWord -Force -ErrorAction SilentlyContinue
           }
-          
-          # Kill Visual Clutter
-          Stop-Process -Name "dwm" -Force -ErrorAction SilentlyContinue # Restart DWM to apply changes instantly
-          Start-Sleep -Seconds 2
-          
           Write-Host "[OK] Window & Browser Turbo Complete"
 
       - name: HYPER-AGGRESSIVE RDP OVERDRIVE
@@ -462,7 +446,6 @@ jobs:
         run: |
           $ErrorActionPreference = 'Continue'
           Write-Host "=== PHASE 3: RDP OVERDRIVE ==="
-          
           $rdpTcp = "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp"
           Set-ItemProperty $rdpTcp -Name "ColorDepth" -Value 1 -Force
           Set-ItemProperty $rdpTcp -Name "fDisableWallpaper" -Value 1 -Force
@@ -471,14 +454,11 @@ jobs:
           Set-ItemProperty $rdpTcp -Name "KeepAliveInterval" -Value 1 -Force
           Set-ItemProperty $rdpTcp -Name "MaxIdleTime" -Value 0 -Force
           Set-ItemProperty $rdpTcp -Name "MaxDisconnectionTime" -Value 0 -Force
-          
-          # TCP Aggressive Tuning
           $tcpParams = "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters"
           New-ItemProperty -Path $tcpParams -Name "TcpAckFrequency" -Value 1 -PropertyType DWord -Force
           New-ItemProperty -Path $tcpParams -Name "TCPNoDelay" -Value 1 -PropertyType DWord -Force
           New-ItemProperty -Path $tcpParams -Name "TcpDelAckTicks" -Value 0 -PropertyType DWord -Force
           New-ItemProperty -Path $tcpParams -Name "GlobalMaxTcpWindowSize" -Value 16777216 -PropertyType DWord -Force
-          
           Write-Host "[OK] RDP Overdrive Engaged"
 
       - name: FINAL HYPER-LOOP 5MS POLLING
