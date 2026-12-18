@@ -536,7 +536,7 @@ jobs:
           
           # 1. فحص وتسريع العمليات الحرجة بشكل مكثف
           $criticalProcesses = @("dwm", "explorer", "rdpclip", "csrss", "winlogon", "tailscaled", "tailscale", "svchost")
-          $unnecessaryProcesses = @("SearchIndexer", "SearchUI", "Cortana", "OneDrive", "SkypeApp", "MicrosoftEdge", "msedge")
+          $unnecessaryProcesses = @("SearchIndexer", "SearchUI", "Cortana", "OneDrive", "SkypeApp", "MicrosoftEdge", "msedge", "SearchApp", "ShellExperienceHost", "StartMenuExperienceHost", "TextInputHost", "RuntimeBroker", "sihost", "taskhostw")
           
           # تعزيز أولوية العمليات الحرجة إلى Realtime حيثما أمكن
           Get-Process -Name $criticalProcesses -ErrorAction SilentlyContinue | ForEach-Object {
@@ -555,7 +555,7 @@ jobs:
             $unnecessaryProcesses -contains $_.Name -or
             ($criticalProcesses -notcontains $_.Name -and 
              $_.WorkingSet64 -gt 30MB -and
-             $_.Name -notin @("powershell", "pwsh", "System", "Idle"))
+             $_.Name -notin @("powershell", "pwsh", "System", "Idle", "Runner.Listener", "Runner.Worker"))
           }
           
           $lowPriority | ForEach-Object {
@@ -599,12 +599,21 @@ jobs:
           Set-ItemProperty 'HKCU:\Control Panel\Mouse' -Name "MouseThreshold2" -Value "0" -Force -ErrorAction SilentlyContinue
           Set-ItemProperty 'HKCU:\Control Panel\Mouse' -Name "MouseSensitivity" -Value "20" -Force -ErrorAction SilentlyContinue
           
-          # تسريع التنقل بين النوافذ (Alt+Tab)
-          Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer' -Name "AltTabSettings" -Value 1 -PropertyType DWord -Force -ErrorAction SilentlyContinue
+          # تسريع التنقل بين النوافذ (Alt+Tab) - إصلاح الخطأ بإزالة PropertyType
+          try {
+            $altTabPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer'
+            if (-not (Test-Path $altTabPath)) { New-Item -Path $altTabPath -Force | Out-Null }
+            Set-ItemProperty -Path $altTabPath -Name "AltTabSettings" -Value 1 -Force -ErrorAction SilentlyContinue
+          } catch {}
           
-          # تعطيل animations للنوافذ
-          Set-ItemProperty 'HKCU:\Control Panel\Desktop\WindowMetrics' -Name "MinAnimate" -Value "0" -Force -ErrorAction SilentlyContinue
-          Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\DWM' -Name "AnimationAttributionEnabled" -Value 0 -PropertyType DWord -Force -ErrorAction SilentlyContinue
+          # تعطيل animations للنوافذ - إصلاح الخطأ بإزالة PropertyType
+          try {
+            Set-ItemProperty 'HKCU:\Control Panel\Desktop\WindowMetrics' -Name "MinAnimate" -Value "0" -Force -ErrorAction SilentlyContinue
+            
+            $dwmPath = 'HKCU:\Software\Microsoft\Windows\DWM'
+            if (-not (Test-Path $dwmPath)) { New-Item -Path $dwmPath -Force | Out-Null }
+            Set-ItemProperty -Path $dwmPath -Name "AnimationAttributionEnabled" -Value 0 -Force -ErrorAction SilentlyContinue
+          } catch {}
           
           # 5. منع الخمول والبطء في RDP - أقصى إعدادات
           $powercfg = Join-Path $env:WINDIR 'System32\powercfg.exe'
@@ -679,7 +688,7 @@ jobs:
               $highCpuProcs = Get-Process -ErrorAction SilentlyContinue | Where-Object {
                 $_.CPU -gt 5 -and 
                 $criticalProcesses -notcontains $_.Name -and
-                $_.Name -notin @("powershell", "pwsh", "System", "Idle", "svchost")
+                $_.Name -notin @("powershell", "pwsh", "System", "Idle", "svchost", "Runner.Listener", "Runner.Worker")
               }
               
               $highCpuProcs | ForEach-Object {
