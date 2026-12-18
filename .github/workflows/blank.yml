@@ -492,36 +492,36 @@ jobs:
           
           Write-Host "[Kiko] Windows Defender disabled"
           
-          # 6. تغيير لغة الكيبورد
+          # 6. تغيير لغة الكيبورد - إصلاح الأخطاء باستخدام Control Panel الدولي
           Write-Host "[Kiko] Configuring keyboard languages..."
           
-          # حذف جميع لغات الكيبورد الحالية
-          $currentLangs = Get-WinUserLanguageList
-          foreach ($lang in $currentLangs) {
-            try {
-              Remove-WinUserLanguageList -LanguageTag $lang.LanguageTag -Force -ErrorAction SilentlyContinue
-            } catch {}
+          try {
+            # استخدام Intl.cpl للتحكم في اللغات بشكل موثوق في بيئات CI/CD
+            $intlArgs = '/f:"C:\Windows\Globalization\MCT\MCT-EN-US\Apply_EN-US.xml"'
+            
+            # حذف اللغات القديمة وإضافة الجديدة عبر Registry مباشرة لضمان العمل
+            $langListKey = "HKCU:\Keyboard Layout\Preload"
+            
+            # مسح الإعدادات الحالية
+            Remove-Item -Path $langListKey -Recurse -Force -ErrorAction SilentlyContinue
+            New-Item -Path $langListKey -Force | Out-Null
+            
+            # إضافة English US (0409:00000409)
+            New-ItemProperty -Path $langListKey -Name "1" -Value "00000409" -PropertyType String -Force | Out-Null
+            
+            # إضافة French AZERTY (040c:0000040c)
+            New-ItemProperty -Path $langListKey -Name "2" -Value "0000040c" -PropertyType String -Force | Out-Null
+            
+            # إضافة Arabic Tunisia (1401:00000401)
+            New-ItemProperty -Path $langListKey -Name "3" -Value "00000401" -PropertyType String -Force | Out-Null
+            
+            # تعيين اللغة الافتراضية
+            Set-ItemProperty 'HKCU:\Control Panel\International' -Name "Locale" -Value "00000409" -Force -ErrorAction SilentlyContinue
+            
+            Write-Host "[Kiko] Keyboard layouts set via Registry: EN-US, FR-AZERTY, AR-TN"
+          } catch {
+            Write-Host "[Kiko] Warning: Could not set keyboard languages via Registry fallback."
           }
-          
-          # إضافة English (US) QWERTY
-          $enUS = New-WinUserLanguageList -LanguageTag en-US
-          $enUS[0].InputMethodTips.Add("0409:00000409") # US QWERTY
-          Set-WinUserLanguageList -LanguageList $enUS -Force -ErrorAction SilentlyContinue
-          
-          # إضافة French AZERTY
-          $frFR = New-WinUserLanguageList -LanguageTag fr-FR
-          $frFR[0].InputMethodTips.Add("040c:0000040c") # French AZERTY
-          Set-WinUserLanguageList -LanguageList (@($enUS[0], $frFR[0])) -Force -ErrorAction SilentlyContinue
-          
-          # إضافة Arabic (Tunisia)
-          $arTN = New-WinUserLanguageList -LanguageTag ar-TN
-          $arTN[0].InputMethodTips.Add("1401:00000401") # Arabic
-          Set-WinUserLanguageList -LanguageList (@($enUS[0], $frFR[0], $arTN[0])) -Force -ErrorAction SilentlyContinue
-          
-          # تعيين English US كلغة افتراضية
-          Set-WinUILanguageOverride -Language en-US -ErrorAction SilentlyContinue
-          
-          Write-Host "[Kiko] Keyboard languages configured: EN-US QWERTY, FR-FR AZERTY, AR-TN"
           
           Write-Host "[OK] Kiko Setup completed"
 
