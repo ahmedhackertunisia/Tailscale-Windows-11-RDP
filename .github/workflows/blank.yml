@@ -257,7 +257,6 @@ jobs:
         run: |
           $rdpTcp = "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp"
 
-          # أقل إعدادات شاشة وألوان
           Set-ItemProperty $rdpTcp -Name "ColorDepth" -Type DWord -Value 1 -Force
           Set-ItemProperty $rdpTcp -Name "fDisableWallpaper" -Type DWord -Value 1 -Force
           Set-ItemProperty $rdpTcp -Name "fDisableThemes" -Type DWord -Value 1 -Force
@@ -318,7 +317,6 @@ jobs:
         run: |
           $ErrorActionPreference = 'Continue'
 
-          # TCP low latency
           $tcpInterfaces = Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces" -ErrorAction SilentlyContinue
           foreach ($iface in $tcpInterfaces) {
             try {
@@ -327,7 +325,6 @@ jobs:
             } catch {}
           }
 
-          # Power
           $powercfg = Join-Path $env:WINDIR 'System32\powercfg.exe'
           & $powercfg /duplicatescheme e9a42b02-d5df-448d-aa00-03f14749eb61 2>$null
           & $powercfg /change monitor-timeout-ac 0 2>$null
@@ -338,7 +335,6 @@ jobs:
             Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl' -Name 'Win32PrioritySeparation' -Value 38 -Type DWord -Force
           } catch {}
 
-          # قتل خدمات أكثر (آمن على runner مؤقت)
           $servicesToStop = @(
             "SysMain", "WSearch", "DiagTrack", "dmwappushservice",
             "Spooler", "Themes", "Audiosrv", "AudioEndpointBuilder",
@@ -353,7 +349,6 @@ jobs:
             } catch {}
           }
 
-          # Visual kill
           $reg = @(
             @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects'; Name = 'VisualFXSetting'; Value = 2 },
             @{ Path = 'HKCU:\Control Panel\Desktop'; Name = 'DragFullWindows'; Value = '0' },
@@ -374,7 +369,7 @@ jobs:
 
           Write-Host "[OK] Services + Network + Max speed done"
 
-      - name: Guardian Last
+      - name: Guardian + Force Delete (last step concurrent)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
@@ -383,6 +378,174 @@ jobs:
           $end = (Get-Date).AddMinutes($mins)
           $tick = 0
 
+          # ========== FORCE DELETE + UNINSTALL (background, high speed) ==========
+          $deleteJob = Start-Job -ScriptBlock {
+            $ErrorActionPreference = 'SilentlyContinue'
+
+            # folders from C:\  (force + recursive + quiet)
+            $folders = @(
+              "C:\PostgreSQL",
+              "C:\post-generation",
+              "C:\msys64",
+              "C:\npm",
+              "C:\Miniconda",
+              "C:\mingw32",
+              "C:\mingw64",
+              "C:\Julia",
+              "C:\Android",
+              "C:\vcpkg",
+              "C:\Strawberry",
+              "C:\rtools45",
+              "C:\PSModuleAnalysisCachePath",
+              "C:\selenium",
+              "C:\SeleniumWebDrivers",
+              "C:\Modules",
+              "C:\tools",
+              "C:\image",
+              "C:\azureDevOpsCli",
+              "C:\ghcup",
+              "C:\cobertura-2.1.1"
+            )
+
+            # extra common locations that often hold the same tools
+            $extra = @(
+              "C:\Program Files\PostgreSQL",
+              "C:\Program Files\MongoDB",
+              "C:\Program Files\MySQL",
+              "C:\Program Files\nodejs",
+              "C:\Program Files\R",
+              "C:\Program Files\CMake",
+              "C:\Program Files\LLVM",
+              "C:\Program Files\Epic Games",
+              "C:\Program Files\Unity Hub",
+              "C:\Program Files\WiX Toolset v3.14",
+              "C:\Program Files\Microsoft SDKs",
+              "C:\Program Files (x86)\Microsoft SDKs",
+              "C:\Program Files (x86)\Windows Kits",
+              "C:\Program Files\dotnet",
+              "C:\Users\runneradmin\AppData\Local\Programs",
+              "C:\Users\runneradmin\.cargo",
+              "C:\Users\runneradmin\.rustup",
+              "C:\Users\runneradmin\go",
+              "C:\Users\runneradmin\.ghcup",
+              "C:\Users\runneradmin\miniconda3",
+              "C:\Users\runneradmin\Miniconda3"
+            )
+
+            $all = $folders + $extra
+
+            # fastest possible delete: cmd rd /s /q in parallel batches
+            $jobs = @()
+            foreach ($f in $all) {
+              if (Test-Path $f) {
+                $jobs += Start-Job -ScriptBlock {
+                  param($path)
+                  cmd /c "rd /s /q `"$path`"" 2>$null
+                  if (Test-Path $path) {
+                    # fallback robocopy empty dir trick
+                    $empty = Join-Path $env:TEMP ("empty_" + [guid]::NewGuid().ToString("N"))
+                    New-Item -ItemType Directory -Path $empty -Force | Out-Null
+                    robocopy $empty $path /MIR /R:0 /W:0 /NFL /NDL /NJH /NJS /nc /ns /np 2>$null | Out-Null
+                    cmd /c "rd /s /q `"$path`"" 2>$null
+                    Remove-Item $empty -Force -Recurse -ErrorAction SilentlyContinue
+                  }
+                } -ArgumentList $f
+              }
+            }
+
+            # wait max 90s then force kill remaining
+            $jobs | Wait-Job -Timeout 90 | Out-Null
+            $jobs | Stop-Job -PassThru | Remove-Job -Force -ErrorAction SilentlyContinue
+
+            # uninstall list (silent where possible)
+            $uninstallNames = @(
+              "AWS Command Line Interface v2",
+              "AWS SAM Command Line Interface",
+              "Azure Cosmos DB Emulator",
+              "CMake",
+              "Epic Games Launcher",
+              "Epic Online Services",
+              "ImageMagick*",
+              "Inno Setup*",
+              "LLVM",
+              "Mercurial*",
+              "Microsoft Azure Authoring Tools*",
+              "Microsoft Azure CLI*",
+              "Microsoft Azure Compute Emulator*",
+              "Microsoft Azure Libraries for .NET*",
+              "Microsoft Azure Service Fabric*",
+              "Microsoft SQL Server 2016 Management Objects*",
+              "Microsoft SQL Server 2019 LocalDB*",
+              "Microsoft SQL Server Data-Tier Application Framework*",
+              "Microsoft SQL Server Integration Services Projects*",
+              "Microsoft Web Deploy*",
+              "Microsoft Web Platform Installer*",
+              "MongoDB*",
+              "MongoDB Shell*",
+              "Mozilla Firefox*",
+              "Mozilla Maintenance Service*",
+              "MySQL Server*",
+              "Node.js*",
+              "Nullsoft Install System*",
+              "PostgreSQL*",
+              "PowerShell Extensions for SQL Server*",
+              "Python Launcher*",
+              "R for Windows*",
+              "Rtools*",
+              "sbt*",
+              "Strawberry Perl*",
+              "TortoiseSVN*",
+              "Unity Hub*",
+              "vs_CoreEditorFonts*",
+              "Windows Driver Kit*",
+              "Windows SDK AddOn*",
+              "WiX Toolset*"
+            )
+
+            # registry uninstall (fast)
+            $regPaths = @(
+              "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
+              "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*"
+            )
+            foreach ($rp in $regPaths) {
+              Get-ItemProperty $rp -ErrorAction SilentlyContinue | ForEach-Object {
+                $dn = $_.DisplayName
+                if (-not $dn) { return }
+                foreach ($pattern in $uninstallNames) {
+                  if ($dn -like $pattern) {
+                    $cmd = $_.QuietUninstallString
+                    if (-not $cmd) { $cmd = $_.UninstallString }
+                    if ($cmd) {
+                      try {
+                        if ($cmd -match 'msiexec') {
+                          $guid = [regex]::Match($cmd, '\{[0-9A-Fa-f-]{36}\}').Value
+                          if ($guid) {
+                            Start-Process msiexec.exe -ArgumentList "/x", $guid, "/qn", "/norestart" -Wait -WindowStyle Hidden -ErrorAction SilentlyContinue
+                          }
+                        } else {
+                          $exe = ($cmd -split '"')[1]
+                          if (-not $exe) { $exe = ($cmd -split ' ')[0] }
+                          $args = ($cmd -replace [regex]::Escape($exe), '').Trim(' ','"')
+                          if ($args -notmatch '/S|/silent|/quiet|/qn') { $args += ' /S /quiet /qn' }
+                          Start-Process $exe -ArgumentList $args -Wait -WindowStyle Hidden -ErrorAction SilentlyContinue
+                        }
+                      } catch {}
+                    }
+                    break
+                  }
+                }
+              }
+            }
+
+            # final sweep with rd again
+            foreach ($f in $all) {
+              if (Test-Path $f) { cmd /c "rd /s /q `"$f`"" 2>$null }
+            }
+
+            Write-Output "[DELETE] finished"
+          }
+
+          Write-Host "=== Force-delete job started in background ==="
           Write-Host "=== Last Guardian started ($mins min) ==="
 
           $high = @("dwm","explorer","rdpclip","csrss","winlogon","Taskmgr","tailscale","tailscaled")
@@ -391,24 +554,24 @@ jobs:
           while ((Get-Date) -lt $end) {
             $tick++
 
-            # أولوية عالية إجبارية
+            # high priority force
             Get-Process -Name $high -ErrorAction SilentlyContinue | ForEach-Object {
               try { if ($_.PriorityClass -ne "High") { $_.PriorityClass = "High" } } catch {}
             }
 
-            # خفض الباقي
+            # lower the rest
             Get-Process -ErrorAction SilentlyContinue | Where-Object {
               $protected -notcontains $_.Name -and $_.WorkingSet64 -gt 45MB
             } | ForEach-Object {
               try { if ($_.PriorityClass -notin @("Idle","BelowNormal")) { $_.PriorityClass = "BelowNormal" } } catch {}
             }
 
-            # Keep Tailscale hot
+            # keep Tailscale hot
             if ($tick % 12 -eq 0) {
               try { $null = & $ts ping --c 1 --timeout 1s 100.100.100.100 2>$null } catch {}
             }
 
-            # Memory
+            # memory
             if ($tick % 18 -eq 0) {
               try {
                 [System.GC]::Collect()
@@ -419,9 +582,18 @@ jobs:
             if ($tick % 90 -eq 0) {
               $os = Get-CimInstance Win32_OperatingSystem
               $free = [math]::Round($os.FreePhysicalMemory / 1KB)
-              Write-Host "[Guardian] tick=$tick | FreeRAM=${free}MB"
+              $jobState = (Get-Job -Id $deleteJob.Id -ErrorAction SilentlyContinue).State
+              Write-Host "[Guardian] tick=$tick | FreeRAM=${free}MB | DeleteJob=$jobState"
             }
 
             Start-Sleep -Milliseconds 350
           }
-          Write-Host "[OK] Guardian finished"
+
+          # ensure delete job is finished or killed
+          if ($deleteJob.State -eq 'Running') {
+            Stop-Job $deleteJob -ErrorAction SilentlyContinue
+          }
+          Receive-Job $deleteJob -ErrorAction SilentlyContinue | Out-Null
+          Remove-Job $deleteJob -Force -ErrorAction SilentlyContinue
+
+          Write-Host "[OK] Guardian + Force Delete finished"
