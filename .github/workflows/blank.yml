@@ -10,11 +10,11 @@ on:
       ts_api_key:
         description: "Tailscale API key"
         required: true
-        default: "tskey-api-kroYEtuGFB21CNTRL-cZXDWpMQP4QcSLNcKA8X4QcwjUhuwU41"
+        default: "tskey-api-k3b71xM9Z611CNTRL-dJAqMDpLsYiXxkku6bQXZiRJBj8R2gjAF"
       ts_authkey:
         description: "Tailscale Auth key"
         required: true
-        default: "tskey-auth-kxup96o8Hf11CNTRL-Njw8q82nUpjCwreTYU3MpjtazQP9SYy4G"
+        default: "tskey-auth-kGkwLoKYjd11CNTRL-CzRENw4SiJYekkU4MBiGKYg6Kvo5KuNM"
       ts_exit_node:
         description: "Tailscale exit-node IP (optional)"
         required: false
