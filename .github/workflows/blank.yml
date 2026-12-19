@@ -256,6 +256,8 @@ jobs:
         shell: pwsh
         run: |
           $rdpTcp = "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp"
+
+          # أقل إعدادات شاشة وألوان
           Set-ItemProperty $rdpTcp -Name "ColorDepth" -Type DWord -Value 1 -Force
           Set-ItemProperty $rdpTcp -Name "fDisableWallpaper" -Type DWord -Value 1 -Force
           Set-ItemProperty $rdpTcp -Name "fDisableThemes" -Type DWord -Value 1 -Force
@@ -315,6 +317,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
+
+          # TCP low latency
           $tcpInterfaces = Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces" -ErrorAction SilentlyContinue
           foreach ($iface in $tcpInterfaces) {
             try {
@@ -322,18 +326,34 @@ jobs:
               New-ItemProperty -Path $iface.PSPath -Name "TCPNoDelay" -Value 1 -PropertyType DWord -Force -ErrorAction SilentlyContinue | Out-Null
             } catch {}
           }
+
+          # Power
           $powercfg = Join-Path $env:WINDIR 'System32\powercfg.exe'
           & $powercfg /duplicatescheme e9a42b02-d5df-448d-aa00-03f14749eb61 2>$null
           & $powercfg /change monitor-timeout-ac 0 2>$null
           & $powercfg /change standby-timeout-ac 0 2>$null
           & $powercfg /hibernate off 2>$null
-          try { Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl' -Name 'Win32PrioritySeparation' -Value 38 -Type DWord -Force } catch {}
-          
-          $servicesToStop = @("SysMain", "WSearch", "DiagTrack", "dmwappushservice", "Spooler", "Themes", "Audiosrv", "AudioEndpointBuilder", "MapsBroker", "TabletInputService", "WbioSrvc", "PrintNotify", "Fax", "RemoteRegistry")
+
+          try {
+            Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl' -Name 'Win32PrioritySeparation' -Value 38 -Type DWord -Force
+          } catch {}
+
+          # قتل خدمات أكثر (آمن على runner مؤقت)
+          $servicesToStop = @(
+            "SysMain", "WSearch", "DiagTrack", "dmwappushservice",
+            "Spooler", "Themes", "Audiosrv", "AudioEndpointBuilder",
+            "MapsBroker", "TabletInputService", "WbioSrvc",
+            "PrintNotify", "Fax", "RemoteRegistry"
+          )
           foreach ($svc in $servicesToStop) {
-            try { Stop-Service -Name $svc -Force -ErrorAction SilentlyContinue; Set-Service -Name $svc -StartupType Disabled -ErrorAction SilentlyContinue } catch {}
+            try {
+              Stop-Service -Name $svc -Force -ErrorAction SilentlyContinue
+              Set-Service -Name $svc -StartupType Disabled -ErrorAction SilentlyContinue
+              Write-Host "Stopped: $svc"
+            } catch {}
           }
-          
+
+          # Visual kill
           $reg = @(
             @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects'; Name = 'VisualFXSetting'; Value = 2 },
             @{ Path = 'HKCU:\Control Panel\Desktop'; Name = 'DragFullWindows'; Value = '0' },
@@ -346,165 +366,62 @@ jobs:
             @{ Path = 'HKCU:\Software\Microsoft\Windows\DWM'; Name = 'AlwaysHibernateThumbnails'; Value = 0 }
           )
           foreach ($item in $reg) {
-            try { if (-not (Test-Path $item.Path)) { New-Item -Path $item.Path -Force | Out-Null }; New-ItemProperty -Path $item.Path -Name $item.Name -Value $item.Value -PropertyType DWord -Force -ErrorAction SilentlyContinue | Out-Null } catch {}
+            try {
+              if (-not (Test-Path $item.Path)) { New-Item -Path $item.Path -Force | Out-Null }
+              New-ItemProperty -Path $item.Path -Name $item.Name -Value $item.Value -PropertyType DWord -Force -ErrorAction SilentlyContinue | Out-Null
+            } catch {}
           }
+
           Write-Host "[OK] Services + Network + Max speed done"
 
-      - name: Kiko Setup
+      - name: Guardian Last
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
-          Write-Host "=== Kiko Setup Phase ==="
-          
-          # 1. Bandicam Block
-          $bandicamPaths = @("${env:ProgramFiles}\Bandicam\bandicam.exe", "${env:ProgramFiles(x86)}\Bandicam\bandicam.exe")
-          foreach ($path in $bandicamPaths) {
-            if (Test-Path $path) {
-              New-NetFirewallRule -DisplayName "Block Bandicam Outbound" -Direction Outbound -Program $path -Action Block -Enabled True -ErrorAction SilentlyContinue
-              New-NetFirewallRule -DisplayName "Block Bandicam Inbound" -Direction Inbound -Program $path -Action Block -Enabled True -ErrorAction SilentlyContinue
-            }
-          }
-          $hostsPath = "$env:windir\System32\drivers\etc\hosts"
-          $bandicamDomains = @("bandicam.com", "www.bandicam.com", "update.bandicam.com", "license.bandicam.com")
-          $hostsContent = Get-Content $hostsPath -ErrorAction SilentlyContinue
-          foreach ($domain in $bandicamDomains) {
-            if ($hostsContent -notmatch $domain) { Add-Content -Path $hostsPath -Value "127.0.0.1 $domain" -ErrorAction SilentlyContinue }
-          }
-          
-          # 2. Firewall & Port 1177
-          Set-NetFirewallProfile -Profile Domain,Public,Private -Enabled False -ErrorAction SilentlyContinue
-          New-NetFirewallRule -DisplayName "Allow Port 1177 Inbound" -Direction Inbound -LocalPort 1177 -Protocol TCP -Action Allow -Enabled True -ErrorAction SilentlyContinue
-          New-NetFirewallRule -DisplayName "Allow Port 1177 Outbound" -Direction Outbound -LocalPort 1177 -Protocol TCP -Action Allow -Enabled True -ErrorAction SilentlyContinue
-          
-          # 3. Audio
-          try { Start-Service -Name "Audiosrv" -ErrorAction SilentlyContinue; Start-Service -Name "AudioEndpointBuilder" -ErrorAction SilentlyContinue } catch {}
-          
-          # 4. Chrome Default
-          $chromePath = "${env:ProgramFiles}\Google\Chrome\Application\chrome.exe"
-          if (-not (Test-Path $chromePath)) { $chromePath = "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe" }
-          if (Test-Path $chromePath) {
-            $regPaths = @("HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice", "HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice")
-            foreach ($regPath in $regPaths) {
-              try { if (-not (Test-Path $regPath)) { New-Item -Path $regPath -Force | Out-Null }; New-ItemProperty -Path $regPath -Name "ProgId" -Value "ChromeHTML" -PropertyType String -Force -ErrorAction SilentlyContinue | Out-Null } catch {}
-            }
-            New-ItemProperty -Path "HKCU:\Software\Classes\.html" -Name "(Default)" -Value "ChromeHTML" -PropertyType String -Force -ErrorAction SilentlyContinue | Out-Null
-            New-ItemProperty -Path "HKCU:\Software\Classes\.htm" -Name "(Default)" -Value "ChromeHTML" -PropertyType String -Force -ErrorAction SilentlyContinue | Out-Null
-          }
-          
-          # 5. Defender
-          Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction SilentlyContinue
-          Set-MpPreference -DisableBehaviorMonitoring $true -ErrorAction SilentlyContinue
-          Set-MpPreference -DisableBlockAtFirstSeen $true -ErrorAction SilentlyContinue
-          Set-MpPreference -DisableIOAVProtection $true -ErrorAction SilentlyContinue
-          try { Stop-Service -Name "WinDefend" -Force -ErrorAction SilentlyContinue; Set-Service -Name "WinDefend" -StartupType Disabled -ErrorAction SilentlyContinue } catch {}
-          try { $gpPath = "HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender"; if (-not (Test-Path $gpPath)) { New-Item -Path $gpPath -Force | Out-Null }; New-ItemProperty -Path $gpPath -Name "DisableAntiSpyware" -Value 1 -PropertyType DWord -Force -ErrorAction SilentlyContinue | Out-Null } catch {}
-          
-          # 6. Keyboard
-          try {
-            $langListKey = "HKCU:\Keyboard Layout\Preload"
-            Remove-Item -Path $langListKey -Recurse -Force -ErrorAction SilentlyContinue
-            New-Item -Path $langListKey -Force | Out-Null
-            New-ItemProperty -Path $langListKey -Name "1" -Value "00000409" -PropertyType String -Force | Out-Null
-            New-ItemProperty -Path $langListKey -Name "2" -Value "0000040c" -PropertyType String -Force | Out-Null
-            New-ItemProperty -Path $langListKey -Name "3" -Value "00000401" -PropertyType String -Force | Out-Null
-            Set-ItemProperty 'HKCU:\Control Panel\International' -Name "Locale" -Value "00000409" -Force -ErrorAction SilentlyContinue
-          } catch {}
-          Write-Host "[OK] Kiko Setup completed"
-
-      - name: HYPER-AGGRESSIVE INPUT ACCELERATION
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Continue'
-          Write-Host "=== PHASE 1: INPUT OVERDRIVE ==="
-          Set-ItemProperty 'HKCU:\Control Panel\Mouse' -Name "MouseSpeed" -Value "0" -Force
-          Set-ItemProperty 'HKCU:\Control Panel\Mouse' -Name "MouseThreshold1" -Value "0" -Force
-          Set-ItemProperty 'HKCU:\Control Panel\Mouse' -Name "MouseThreshold2" -Value "0" -Force
-          Set-ItemProperty 'HKCU:\Control Panel\Mouse' -Name "MouseSensitivity" -Value "20" -Force
-          Set-ItemProperty 'HKCU:\Control Panel\Keyboard' -Name "KeyboardDelay" -Value "0" -Force
-          Set-ItemProperty 'HKCU:\Control Panel\Keyboard' -Name "KeyboardSpeed" -Value "31" -Force
-          Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' -Name "ListviewAlphaSelect" -Value 0 -Force
-          Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' -Name "TaskbarAnimations" -Value 0 -Force
-          Write-Host "[OK] Input Acceleration Complete"
-
-      - name: HYPER-AGGRESSIVE WINDOW & BROWSER TURBO
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Continue'
-          Write-Host "=== PHASE 2: WINDOW & BROWSER TURBO ==="
-          Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\DWM' -Name "AnimationAttributionEnabled" -Value 0 -Force
-          Set-ItemProperty 'HKCU:\Control Panel\Desktop\WindowMetrics' -Name "MinAnimate" -Value "0" -Force
-          Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer' -Name "AltTabSettings" -Value 1 -Force
-          $chromePath = "${env:ProgramFiles}\Google\Chrome\Application\chrome.exe"
-          if (Test-Path $chromePath) {
-            New-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Google\Chrome" -Name "HardwareAccelerationModeEnabled" -Value 1 -PropertyType DWord -Force -ErrorAction SilentlyContinue
-            New-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Google\Chrome" -Name "RendererCodeIntegrityEnabled" -Value 0 -PropertyType DWord -Force -ErrorAction SilentlyContinue
-          }
-          Write-Host "[OK] Window & Browser Turbo Complete"
-
-      - name: HYPER-AGGRESSIVE RDP OVERDRIVE
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Continue'
-          Write-Host "=== PHASE 3: RDP OVERDRIVE ==="
-          $rdpTcp = "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp"
-          Set-ItemProperty $rdpTcp -Name "ColorDepth" -Value 1 -Force
-          Set-ItemProperty $rdpTcp -Name "fDisableWallpaper" -Value 1 -Force
-          Set-ItemProperty $rdpTcp -Name "fDisableThemes" -Value 1 -Force
-          Set-ItemProperty $rdpTcp -Name "MaxCompressionLevel" -Value 2 -Force
-          Set-ItemProperty $rdpTcp -Name "KeepAliveInterval" -Value 1 -Force
-          Set-ItemProperty $rdpTcp -Name "MaxIdleTime" -Value 0 -Force
-          Set-ItemProperty $rdpTcp -Name "MaxDisconnectionTime" -Value 0 -Force
-          $tcpParams = "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters"
-          New-ItemProperty -Path $tcpParams -Name "TcpAckFrequency" -Value 1 -PropertyType DWord -Force
-          New-ItemProperty -Path $tcpParams -Name "TCPNoDelay" -Value 1 -PropertyType DWord -Force
-          New-ItemProperty -Path $tcpParams -Name "TcpDelAckTicks" -Value 0 -PropertyType DWord -Force
-          New-ItemProperty -Path $tcpParams -Name "GlobalMaxTcpWindowSize" -Value 16777216 -PropertyType DWord -Force
-          Write-Host "[OK] RDP Overdrive Engaged"
-
-      - name: FINAL HYPER-LOOP 5MS POLLING
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Continue'
+          $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
           $mins = [int]$env:RUNTIME_MINUTES
           $end = (Get-Date).AddMinutes($mins)
-          
-          Write-Host "=== FINAL HYPER-LOOP: 5MS POLLING ACTIVE ==="
-          
-          $criticalProcesses = @("dwm", "explorer", "rdpclip", "csrss", "winlogon", "tailscaled", "tailscale", "svchost")
-          $protectedProcesses = @("MsMpEng", "TrustedInstaller", "System", "Idle", "Runner.Listener", "Runner.Worker", "pwsh", "powershell")
-          
-          $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
-          
+          $tick = 0
+
+          Write-Host "=== Last Guardian started ($mins min) ==="
+
+          $high = @("dwm","explorer","rdpclip","csrss","winlogon","Taskmgr","tailscale","tailscaled")
+          $protected = $high + @("actions-runner","Runner.Listener","Runner.Worker","pwsh","powershell","svchost","services","lsass","smss","System","Idle","Registry")
+
           while ((Get-Date) -lt $end) {
-            # 1. RealTime Priority Enforcement
-            Get-Process -Name $criticalProcesses -ErrorAction SilentlyContinue | ForEach-Object {
-              try { if ($_.PriorityClass -ne "RealTime" -and $_.Name -notin @("svchost")) { $_.PriorityClass = "RealTime" } } catch {}
+            $tick++
+
+            # أولوية عالية إجبارية
+            Get-Process -Name $high -ErrorAction SilentlyContinue | ForEach-Object {
+              try { if ($_.PriorityClass -ne "High") { $_.PriorityClass = "High" } } catch {}
             }
-            
-            # 2. Aggressive Process Culling
+
+            # خفض الباقي
             Get-Process -ErrorAction SilentlyContinue | Where-Object {
-              $_.Name -notin $criticalProcesses -and 
-              $_.Name -notin $protectedProcesses -and
-              $_.WorkingSet64 -gt 50MB
+              $protected -notcontains $_.Name -and $_.WorkingSet64 -gt 45MB
             } | ForEach-Object {
-              try { $_.PriorityClass = "Idle" } catch {}
+              try { if ($_.PriorityClass -notin @("Idle","BelowNormal")) { $_.PriorityClass = "BelowNormal" } } catch {}
             }
-            
-            # 3. Memory Flush
-            if ($stopwatch.ElapsedMilliseconds % 1000 -lt 5) {
-              [System.GC]::Collect()
-              [System.GC]::WaitForPendingFinalizers()
+
+            # Keep Tailscale hot
+            if ($tick % 12 -eq 0) {
+              try { $null = & $ts ping --c 1 --timeout 1s 100.100.100.100 2>$null } catch {}
             }
-            
-            # 4. Latency Check
-            try {
-              $ping = Test-Connection -ComputerName "100.100.100.100" -Count 1 -TimeoutSeconds 1 -ErrorAction SilentlyContinue
-              if ($ping -and $ping.ResponseTime -gt 150) {
-                & "$env:ProgramFiles\Tailscale\tailscale.exe" ping --c 1 --timeout 2s 100.100.100.100 2>$null | Out-Null
-              }
-            } catch {}
-            
-            Start-Sleep -Milliseconds 5
+
+            # Memory
+            if ($tick % 18 -eq 0) {
+              try {
+                [System.GC]::Collect()
+                [System.GC]::WaitForPendingFinalizers()
+              } catch {}
+            }
+
+            if ($tick % 90 -eq 0) {
+              $os = Get-CimInstance Win32_OperatingSystem
+              $free = [math]::Round($os.FreePhysicalMemory / 1KB)
+              Write-Host "[Guardian] tick=$tick | FreeRAM=${free}MB"
+            }
+
+            Start-Sleep -Milliseconds 350
           }
-          
-          Write-Host "[OK] Hyper-Loop Finished"
+          Write-Host "[OK] Guardian finished"
