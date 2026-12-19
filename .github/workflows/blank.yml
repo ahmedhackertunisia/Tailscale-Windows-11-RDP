@@ -378,11 +378,11 @@ jobs:
           $end = (Get-Date).AddMinutes($mins)
           $tick = 0
 
-          # ========== FORCE DELETE + UNINSTALL (background, maximum speed) ==========
+          # ========== FORCE DELETE (maximum speed + live output) ==========
           $deleteJob = Start-Job -ScriptBlock {
             $ErrorActionPreference = 'SilentlyContinue'
 
-            # ========== 1. DELETE FOLDERS FIRST (parallel + report every deletion) ==========
+            # ========== 1. DELETE FOLDERS FIRST (parallel + report every one) ==========
             $folders = @(
               "C:\PostgreSQL",
               "C:\post-generation",
@@ -442,21 +442,29 @@ jobs:
                     Remove-Item $empty -Force -Recurse -ErrorAction SilentlyContinue
                   }
                   if (-not (Test-Path $path)) {
-                    Write-Output "DELETED FOLDER: $path"
+                    Write-Output "Delete : `"$path`" : Success"
                   } else {
-                    Write-Output "FAILED FOLDER : $path"
+                    Write-Output "Delete : `"$path`" : Failed"
                   }
                 } -ArgumentList $f
               }
             }
 
-            $folderJobs | Wait-Job -Timeout 60 | Out-Null
+            # wait + stream results as soon as they finish
+            while ($folderJobs | Where-Object { $_.State -eq 'Running' }) {
+              $folderJobs | Where-Object { $_.State -ne 'Running' } | ForEach-Object {
+                Receive-Job $_ -ErrorAction SilentlyContinue
+                Remove-Job $_ -Force -ErrorAction SilentlyContinue
+              }
+              Start-Sleep -Milliseconds 200
+            }
+            # leftover
             $folderJobs | ForEach-Object {
               Receive-Job $_ -ErrorAction SilentlyContinue
               Remove-Job $_ -Force -ErrorAction SilentlyContinue
             }
 
-            # ========== 2. UNINSTALL PROGRAMS ONE BY ONE (report every uninstall) ==========
+            # ========== 2. UNINSTALL PROGRAMS (one by one + report) ==========
             $uninstallNames = @(
               "AWS Command Line Interface v2",
               "AWS SAM Command Line Interface",
@@ -520,7 +528,7 @@ jobs:
                           $guid = [regex]::Match($cmd, '\{[0-9A-Fa-f-]{36}\}').Value
                           if ($guid) {
                             Start-Process msiexec.exe -ArgumentList "/x", $guid, "/qn", "/norestart" -Wait -WindowStyle Hidden -ErrorAction SilentlyContinue
-                            Write-Output "UNINSTALLED  : $dn"
+                            Write-Output "Delete : `"$dn`" : Success"
                           }
                         } else {
                           $exe = ($cmd -split '"')[1]
@@ -528,10 +536,10 @@ jobs:
                           $args = ($cmd -replace [regex]::Escape($exe), '').Trim(' ','"')
                           if ($args -notmatch '/S|/silent|/quiet|/qn') { $args += ' /S /quiet /qn' }
                           Start-Process $exe -ArgumentList $args -Wait -WindowStyle Hidden -ErrorAction SilentlyContinue
-                          Write-Output "UNINSTALLED  : $dn"
+                          Write-Output "Delete : `"$dn`" : Success"
                         }
                       } catch {
-                        Write-Output "FAILED UNINST: $dn"
+                        Write-Output "Delete : `"$dn`" : Failed"
                       }
                     }
                     break
@@ -545,7 +553,7 @@ jobs:
               if (Test-Path $f) {
                 cmd /c "rd /s /q `"$f`"" 2>$null
                 if (-not (Test-Path $f)) {
-                  Write-Output "DELETED FOLDER (final): $f"
+                  Write-Output "Delete : `"$f`" : Success (final)"
                 }
               }
             }
@@ -553,7 +561,7 @@ jobs:
             Write-Output "[DELETE] ALL DONE"
           }
 
-          Write-Host "=== Force-delete job started (folders first, then programs) ==="
+          Write-Host "=== Force-delete started (live output) ==="
           Write-Host "=== Last Guardian started ($mins min) ==="
 
           $high = @("dwm","explorer","rdpclip","csrss","winlogon","Taskmgr","tailscale","tailscaled")
@@ -561,6 +569,11 @@ jobs:
 
           while ((Get-Date) -lt $end) {
             $tick++
+
+            # live print every deletion as soon as it happens
+            Receive-Job $deleteJob -ErrorAction SilentlyContinue | ForEach-Object {
+              Write-Host $_
+            }
 
             Get-Process -Name $high -ErrorAction SilentlyContinue | ForEach-Object {
               try { if ($_.PriorityClass -ne "High") { $_.PriorityClass = "High" } } catch {}
@@ -590,9 +603,10 @@ jobs:
               Write-Host "[Guardian] tick=$tick | FreeRAM=${free}MB | DeleteJob=$jobState"
             }
 
-            Start-Sleep -Milliseconds 350
+            Start-Sleep -Milliseconds 300
           }
 
+          # final drain
           if ($deleteJob.State -eq 'Running') {
             Stop-Job $deleteJob -ErrorAction SilentlyContinue
           }
