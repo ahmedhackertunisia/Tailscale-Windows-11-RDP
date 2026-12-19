@@ -6,15 +6,15 @@ on:
       ts_tailnet:
         description: "Tailscale tailnet"
         required: true
-        default: "brahimlbrenss.github"
+        default: "facebook-amal.github"
       ts_api_key:
         description: "Tailscale API key"
         required: true
-        default: "tskey-api-k3b71xM9Z611CNTRL-dJAqMDpLsYiXxkku6bQXZiRJBj8R2gjAF"
+        default: "tskey-api-k96Lzn7Gg511CNTRL-6oYvQAyZ3r4cX1ZgTAiNq46FpvxcFyQY"
       ts_authkey:
         description: "Tailscale Auth key"
         required: true
-        default: "tskey-auth-kGkwLoKYjd11CNTRL-CzRENw4SiJYekkU4MBiGKYg6Kvo5KuNM"
+        default: "tskey-auth-k33zqPypJ121CNTRL-H5pGEkSDsEWmYpYjJ6gTFW9MFepPkbGt"
       ts_exit_node:
         description: "Tailscale exit-node IP (optional)"
         required: false
